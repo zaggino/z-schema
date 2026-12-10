@@ -165,10 +165,8 @@ export function propertiesValidator(ctx: ZSchemaBase, report: Report, schema: Js
           }
         }
       }
-      if (s.length > 0) {
-        for (const extra of s) {
-          report.addError('OBJECT_ADDITIONAL_PROPERTIES', [extra], undefined, schema, 'properties');
-        }
+      for (const extra of s) {
+        report.addError('OBJECT_ADDITIONAL_PROPERTIES', [extra], undefined, schema, 'properties');
       }
     }
   }
