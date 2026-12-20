@@ -430,7 +430,7 @@ export class Report {
     const report = new Report(parent);
     const hasHook = typeof parent.options.customValidator === 'function';
     report.deferErrors = !hasHook;
-    report.validityOnly = parent.validityOnly || (!hasHook && parent.run.built >= parent.run.limit);
+    report.validityOnly = parent.validityOnly || (!hasHook && parent.budgetUsed());
     return report;
   }
 
@@ -680,7 +680,28 @@ export class Report {
    * @internal
    */
   isSpent(): boolean {
-    return this.errors.length > 0 && this.run.built >= this.run.limit;
+    return this.errors.length > 0 && this.budgetUsed();
+  }
+
+  private budgetUsed(): boolean {
+    return this.run.built >= this.run.limit;
+  }
+
+  /**
+   * Counts a detail that is about to be built and tells whether to keep it. A validity-only report records a
+   * placeholder instead, and a full report drops it.
+   */
+  private admitDetail(): boolean {
+    this.run.built++;
+    if (this.validityOnly) {
+      this.addValidityFailure();
+      return false;
+    }
+    if (this.isFull()) {
+      this.errorsTruncated = true;
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -741,13 +762,7 @@ export class Report {
         return;
       }
       // a detail the limit leaves out still counts as work: a full report must not keep the budget from running out
-      this.run.built++;
-      if (this.validityOnly) {
-        this.addValidityFailure();
-        return;
-      }
-      if (this.isFull()) {
-        this.errorsTruncated = true;
+      if (!this.admitDetail()) {
         return;
       }
     }
@@ -828,16 +843,7 @@ export class Report {
 
     // unsafe params: build first (throws exactly when the eager path did), then apply excludeErrors
     const detail = pending.materialize();
-    if (excluded) {
-      return;
-    }
-    this.run.built++;
-    if (this.validityOnly) {
-      this.addValidityFailure();
-      return;
-    }
-    if (this.isFull()) {
-      this.errorsTruncated = true;
+    if (excluded || !this.admitDetail()) {
       return;
     }
     this.errors.push(detail);

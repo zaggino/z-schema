@@ -15,12 +15,16 @@ export interface ResultMemoEntry {
   rootMeta: unknown;
   /** Whether the run read the stacks below; when it did not, the result holds under any stacks. */
   stackDependent: boolean;
-  dynamicScope: JsonSchemaInternal[];
-  recursiveAnchors: JsonSchemaInternal[];
+  dynamicScope: readonly JsonSchemaInternal[];
+  recursiveAnchors: readonly JsonSchemaInternal[];
   valid: boolean;
 }
 
-/** What a report held before a repeated node ran, to tell afterwards whether the run can be stored. */
+/**
+ * What a report held before a repeated node ran, to tell afterwards whether the run can be stored.
+ *
+ * @internal
+ */
 export interface RunStart {
   errors: number;
   asyncTasks: number;
@@ -31,9 +35,9 @@ export interface RunStart {
   stackReads: number;
 }
 
-const EMPTY_STACK: JsonSchemaInternal[] = [];
+const EMPTY_STACK: readonly JsonSchemaInternal[] = [];
 
-function sameStack(a: JsonSchemaInternal[], b: JsonSchemaInternal[]): boolean {
+function sameStack(a: readonly JsonSchemaInternal[], b: readonly JsonSchemaInternal[]): boolean {
   if (a.length !== b.length) {
     return false;
   }
@@ -81,14 +85,12 @@ export function findReusable(report: Report, schema: JsonSchemaInternal, json: o
   ) {
     return undefined;
   }
-  if (entry.stackDependent) {
-    if (
-      !sameStack(entry.dynamicScope, report.__$dynamicScopeStack) ||
-      !sameStack(entry.recursiveAnchors, report.__$recursiveAnchorStack)
-    ) {
-      return undefined;
-    }
-    report.run.stackReads++;
+  if (
+    entry.stackDependent &&
+    (!sameStack(entry.dynamicScope, report.__$dynamicScopeStack) ||
+      !sameStack(entry.recursiveAnchors, report.__$recursiveAnchorStack))
+  ) {
+    return undefined;
   }
   return entry;
 }
@@ -116,7 +118,8 @@ export function storeResult(report: Report, schema: JsonSchemaInternal, json: ob
     return;
   }
   const valid = report.errors.length === start.errors && !report.errorsTruncated;
-  if (!valid && !(report.validityOnly && report.errors.length > start.errors)) {
+  const storable = valid || (report.validityOnly && report.errors.length > start.errors);
+  if (!storable) {
     return;
   }
   let byJson = report.run.resultMemo?.get(schema);

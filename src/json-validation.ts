@@ -48,7 +48,7 @@ import {
   requiredValidator,
 } from './validation/object.js';
 import { resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
-import { canReuse, findReusable, captureStart, storeResult } from './validation/result-reuse.js';
+import { canReuse, captureStart, findReusable, storeResult } from './validation/result-reuse.js';
 import {
   deferUntilAsyncTasksComplete,
   runAfterPending,
@@ -620,6 +620,10 @@ function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIn
   }
   const entry = findReusable(report, schema, json);
   if (entry !== undefined) {
+    if (entry.stackDependent) {
+      // an enclosing run that gets stored depends on the stacks too
+      report.run.stackReads++;
+    }
     if (entry.valid) {
       return true;
     }
@@ -855,9 +859,12 @@ export function validate(
     }
   }
 
+  // the report already has an error and nothing left can change its validity
+  const stopped = report.errors.length > 0 && (spent || ctx.options.breakOnFirstError);
+
   // Run unevaluated* validators after all others have cached their combinator results.
   // If this node's applicators queued async tasks, the check is deferred until they complete.
-  if (!spent && deferredUnevaluatedKeys !== undefined && !(report.errors.length > 0 && ctx.options.breakOnFirstError)) {
+  if (!stopped && deferredUnevaluatedKeys !== undefined) {
     const unevaluatedKeys = deferredUnevaluatedKeys;
     if (report.asyncTasks.length > asyncTasksBefore) {
       // The hook is chained after this decision: it may queue more async work (an async unevaluated* schema),
@@ -878,7 +885,7 @@ export function validate(
     }
   }
 
-  if (!spent && !overLimit && (report.errors.length === 0 || ctx.options.breakOnFirstError === false)) {
+  if (!stopped && !overLimit) {
     if (Array.isArray(json)) {
       recurseArray(ctx, report, schema, json);
     } else if (isObject(json)) {

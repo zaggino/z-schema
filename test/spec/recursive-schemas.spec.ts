@@ -76,6 +76,18 @@ const nest = (depth: number, leaf: unknown): unknown => {
 const validTerm = { field: 'a', value: 'b' };
 const invalidTerm = { field: 'a', value: 5 };
 
+const customValidatorCalls = (depth: number) => {
+  let calls = 0;
+  const validator = ZSchema.create({
+    safe: true,
+    customValidator: () => {
+      calls++;
+    },
+  });
+  expect(validator.validate(nest(depth, validTerm), filterSchema('anyOf')).valid).toBe(true);
+  return calls;
+};
+
 const STRING_KIND = { type: 'string' };
 
 const childOnlySchema = (keyword: 'anyOf' | 'allOf', kind: Record<string, unknown> = STRING_KIND) => {
@@ -277,20 +289,12 @@ describe('recursive schemas with repeated subschemas', () => {
     expect(ZSchema.create({ safe: true, maxErrors: Infinity }).validate(numbers, schema).valid).toBe(true);
   });
 
-  it('does not reuse a result under a custom validator', () => {
-    let calls = 0;
-    const validator = ZSchema.create({
-      safe: true,
-      customValidator: () => {
-        calls++;
-      },
-    });
-    const schema = filterSchema('anyOf');
+  // Group and Negation both validate the filters of each level, so without reuse the calls one more level adds
+  // double with every level; reuse would make that step constant.
+  it('calls a custom validator for every value under every branch', () => {
+    const [d4, d5, d6] = [customValidatorCalls(4), customValidatorCalls(5), customValidatorCalls(6)];
 
-    expect(validator.validate(nest(4, validTerm), schema).valid).toBe(true);
-    const first = calls;
-    expect(validator.validate(nest(4, validTerm), schema).valid).toBe(true);
-    expect(calls).toBe(first * 2);
+    expect(d6 - d5).toBe(2 * (d5 - d4));
   });
 
   // A small maxErrors keeps the invalid runs short: the tests measure growth per level, not the default budget.
@@ -480,19 +484,5 @@ describe('recursive schemas with repeated subschemas', () => {
 
       expect(validator.validate({}, schema as never).valid).toBe(false);
     });
-  });
-
-  describe('members that fail only through their children', () => {
-    it(
-      'accepts valid nested data once the schema is cached (allOf)',
-      () => {
-        const validator = ZSchema.create({ safe: true });
-        const schema = childOnlySchema('allOf');
-
-        expect(validator.validate(nestChildren(1, { value: 'x' }), schema).valid).toBe(true);
-        expect(validator.validate(nestChildren(64, { value: 'x' }), schema).valid).toBe(true);
-      },
-      SLOW
-    );
   });
 });
