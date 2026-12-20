@@ -1,5 +1,5 @@
 import type { JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
-import type { Report, SchemaErrorDetail } from './report.js';
+import type { Report } from './report.js';
 import type { JsonValidatorFn } from './validation/shared.js';
 import type { SizeLimit, SizeLimitFlags } from './validation/size-limits.js';
 import type { ZSchemaBase } from './z-schema-base.js';
@@ -48,6 +48,7 @@ import {
   requiredValidator,
 } from './validation/object.js';
 import { resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
+import { findReusable, captureStart, storeResult } from './validation/result-reuse.js';
 import {
   deferUntilAsyncTasksComplete,
   runAfterPending,
@@ -85,13 +86,6 @@ function definitionsValidator() {
 const noopValidator: JsonValidatorFn = () => {
   // intentional no-op: metadata keyword or handled elsewhere in the pipeline
 };
-
-/**
- * Counts every point where a result can depend on the dynamic scope or recursive anchor stacks: resolving a
- * `$recursiveRef` or `$dynamicRef`, collecting annotations for `unevaluated*`, and reusing a result that
- * depends on them. A run during which it did not change gives the same result under any stacks.
- */
-let stackReads = 0;
 
 export const JsonValidators: Record<keyof JsonSchemaAll, JsonValidatorFn> = {
   // no-op validators (metadata / handled elsewhere)
@@ -141,10 +135,7 @@ export const JsonValidators: Record<keyof JsonSchemaAll, JsonValidatorFn> = {
   contains: containsValidator,
   maxContains: maxContainsValidator,
   minContains: minContainsValidator,
-  unevaluatedItems: (ctx, report, schema, json) => {
-    stackReads++;
-    unevaluatedItemsValidator(ctx, report, schema, json);
-  },
+  unevaluatedItems: unevaluatedItemsValidator,
 
   // object validators
   maxProperties: maxPropertiesValidator,
@@ -157,10 +148,7 @@ export const JsonValidators: Record<keyof JsonSchemaAll, JsonValidatorFn> = {
   dependentSchemas: dependentSchemasValidator,
   dependentRequired: dependentRequiredValidator,
   propertyNames: propertyNamesValidator,
-  unevaluatedProperties: (ctx, report, schema, json) => {
-    stackReads++;
-    unevaluatedPropertiesValidator(ctx, report, schema, json);
-  },
+  unevaluatedProperties: unevaluatedPropertiesValidator,
 
   // combinator validators
   allOf: allOfValidator,
@@ -623,119 +611,41 @@ function runCustomValidator(
 }
 
 /**
- * The node `validateRepeated` is running through `validate`: that one call skips the reuse check. Set right before
- * the call and cleared by it, so no other node sees it.
- */
-let reuseBypass: JsonSchemaInternal | undefined;
-
-/**
- * Detail stored in a validity-only report when an earlier invalid result is reused. Never shown: a validity-only
- * report's details are not adopted.
- */
-const REUSED_INVALID_DETAIL = Object.freeze({
-  message: 'JSON_OBJECT_VALIDATION_FAILED',
-  code: 'JSON_OBJECT_VALIDATION_FAILED',
-  params: [],
-  path: '#/',
-  schemaPath: [],
-}) as unknown as SchemaErrorDetail;
-
-const EMPTY_STACK: JsonSchemaInternal[] = [];
-
-function sameStack(a: JsonSchemaInternal[], b: JsonSchemaInternal[]): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
  * Validates `json` against a schema node that several branches of a recursive schema can reach, reusing the result
- * of an earlier run of the same node on the same object. A result is reused only when everything it depends on
- * matches: the remaining data depth, whether the object is the unevaluated instance, and the dynamic scope and
- * recursive anchor stacks.
+ * of an earlier run of the same node on the same object (see `result-reuse.ts` for what a result depends on).
  */
 function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: object): boolean {
-  let byJson = report.run.resultMemo?.get(schema);
-  const entry = byJson?.get(json);
-  if (
-    entry !== undefined &&
-    entry.depthLeft === report.dataDepthLeft &&
-    entry.unevaluated === (report.__$unevaluatedInstance === json) &&
-    (!entry.stackDependent ||
-      (sameStack(entry.dynamicScope, report.__$dynamicScopeStack) &&
-        sameStack(entry.recursiveAnchors, report.__$recursiveAnchorStack)))
-  ) {
-    if (entry.stackDependent) {
-      stackReads++;
-    }
+  const entry = findReusable(report, schema, json);
+  if (entry !== undefined) {
     if (entry.valid) {
       return true;
     }
     if (report.validityOnly) {
-      report.errors.push(REUSED_INVALID_DETAIL);
-      report.errorCount++;
+      report.addReusedFailure();
       return false;
     }
     // An invalid result in a report that keeps details runs again, and is not stored again.
-    return runRepeatedNode(ctx, report, schema, json);
+    return validate(ctx, report, schema, json, false);
   }
-
-  const errorsBefore = report.errors.length;
-  const asyncBefore = report.asyncTasks.length;
-  const deferredBefore = report.deferredAsyncTasks === undefined ? 0 : report.deferredAsyncTasks.length;
-  const depthLeft = report.dataDepthLeft;
-  const unevaluated = report.__$unevaluatedInstance === json;
-  const stackReadsBefore = stackReads;
-  const result = runRepeatedNode(ctx, report, schema, json);
-
-  if (
-    report.asyncTasks.length !== asyncBefore ||
-    (report.deferredAsyncTasks === undefined ? 0 : report.deferredAsyncTasks.length) !== deferredBefore ||
-    entry !== undefined
-  ) {
-    return result;
-  }
-  // A report that was already truncated, or became so during the run, can hide errors the run found: it says
-  // nothing about validity.
-  const valid = report.errors.length === errorsBefore && !report.errorsTruncated;
-  if (valid || (report.validityOnly && report.errors.length > errorsBefore)) {
-    if (byJson === undefined) {
-      byJson = new Map();
-      (report.run.resultMemo ??= new Map()).set(schema, byJson);
-    }
-    const stackDependent = stackReads !== stackReadsBefore;
-    byJson.set(json, {
-      depthLeft,
-      unevaluated,
-      stackDependent,
-      dynamicScope: stackDependent ? report.__$dynamicScopeStack.slice() : EMPTY_STACK,
-      recursiveAnchors: stackDependent ? report.__$recursiveAnchorStack.slice() : EMPTY_STACK,
-      valid,
-    });
-  }
+  const start = captureStart(report, schema, json);
+  const result = validate(ctx, report, schema, json, false);
+  storeResult(report, schema, json, start);
   return result;
-}
-
-function runRepeatedNode(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: object): boolean {
-  reuseBypass = schema;
-  return validate(ctx, report, schema, json);
 }
 
 // ---------------------------------------------------------------------------
 // validate — main entry point
 // ---------------------------------------------------------------------------
 
+/**
+ * @param reuse - `false` only when `validateRepeated` runs the node itself, so the node skips the reuse check.
+ */
 export function validate(
   ctx: ZSchemaBase,
   report: Report,
   schema: boolean | JsonSchemaInternal,
-  json: unknown
+  json: unknown,
+  reuse = true
 ): boolean {
   report.commonErrorMessage = 'JSON_OBJECT_VALIDATION_FAILED';
 
@@ -762,15 +672,15 @@ export function validate(
   }
 
   // The data type is tested first: most nodes validate primitives, and the mark is absent on most schema objects.
-  if (typeof json === 'object' && json !== null && schema.__$repeated === true) {
-    if (reuseBypass === schema) {
-      reuseBypass = undefined;
-    } else if (
-      typeof ctx.options.customValidator !== 'function' &&
-      !(ctx.options.breakOnFirstError && report.errors.length > 0)
-    ) {
-      return validateRepeated(ctx, report, schema, json);
-    }
+  if (
+    reuse &&
+    typeof json === 'object' &&
+    json !== null &&
+    schema.__$repeated === true &&
+    typeof ctx.options.customValidator !== 'function' &&
+    !(ctx.options.breakOnFirstError && report.errors.length > 0)
+  ) {
+    return validateRepeated(ctx, report, schema, json);
   }
 
   // check if schema is empty, everything is valid against empty schema
@@ -843,7 +753,7 @@ export function validate(
 
   // follow schema.$recursiveRef keys
   if (schema.$recursiveRef !== undefined) {
-    stackReads++;
+    report.run.stackReads++;
     const applySiblingKeywordsWithRecursiveRef = isModernDraft(ctx.options.version);
 
     if (applySiblingKeywordsWithRecursiveRef) {
@@ -859,7 +769,7 @@ export function validate(
 
   // follow schema.$dynamicRef keys
   if (schema.$dynamicRef !== undefined) {
-    stackReads++;
+    report.run.stackReads++;
     const applySiblingKeywordsWithDynamicRef = ctx.options.version === 'draft2020-12';
 
     if (applySiblingKeywordsWithDynamicRef) {

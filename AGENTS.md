@@ -59,6 +59,7 @@ src/                  # Library source (TypeScript, ESM)
     combinators.ts    # allOf, anyOf, oneOf, not, if/then/else validators
     unevaluated.ts    # unevaluatedItems/unevaluatedProperties validators and evaluated-annotation collection (collectEvaluated)
     ref.ts            # $dynamicRef/$recursiveRef resolution helpers, legacy $ref chain walker (walkLegacyRef)
+    result-reuse.ts   # Reuse of results for repeated recursive subschemas: memo entry, lookup and store helpers
   utils/              # Pure utility functions
     array.ts          # Array helpers: isUniqueArray (pairwise loop and per-item keys), difference
     clone.ts          # Deep/shallow clone

@@ -171,26 +171,26 @@ interface DriverState extends BuildState {
 
 /**
  * Wraps the check of a repeated recursive subschema (see `schema-graph.ts`) so a second branch that reaches it with
- * the same object or array, at the same remaining data depth, reuses the first result. Results live for one run.
+ * the same object or array, at the same remaining data depth, reuses the first result. Results live in `run.memo`,
+ * which holds them for one run only.
  */
-function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }): FastValidator {
-  const results = new Map<object, { left: number; passed: boolean }>();
-  let epoch = -1;
+function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }, node: object): FastValidator {
   return (json) => {
     if (typeof json !== 'object' || json === null) {
       return slot.fn(json);
     }
-    if (epoch !== run.epoch) {
-      results.clear();
-      ({ epoch } = run);
-    }
-    const known = results.get(json);
+    let byData = run.memo?.get(node);
+    const known = byData?.get(json);
     const { left } = run;
     if (known !== undefined && known.left === left) {
       return known.passed;
     }
     const passed = slot.fn(json);
-    results.set(json, { left, passed });
+    if (byData === undefined) {
+      byData = new Map();
+      (run.memo ??= new Map()).set(node, byData);
+    }
+    byData.set(json, { left, passed });
     return passed;
   };
 }
@@ -212,9 +212,15 @@ function compileNode(state: DriverState, node: unknown): FastValidator {
   }
   // Registered before descending so a recursive reference to this node terminates.
   const slot = { fn: ALWAYS_FALSE };
-  const wrapper: FastValidator =
-    schema.__$repeated === true ? memoizeByData(state.depth, slot) : (json) => slot.fn(json);
+  const repeated = schema.__$repeated === true;
+  const wrapper: FastValidator = repeated ? memoizeByData(state.depth, slot, schema) : (json) => slot.fn(json);
   state.memo.set(schema, wrapper);
+  const finish = (built: FastValidator): FastValidator => {
+    slot.fn = built;
+    const result = repeated ? wrapper : built;
+    state.memo.set(schema, result);
+    return result;
+  };
 
   // The interpreter evaluates the vocabulary per node against the validation's root schema.
   if (!isValidationVocabularyEnabled(schema, state.root, state.ctx.options.version)) {
@@ -228,11 +234,7 @@ function compileNode(state: DriverState, node: unknown): FastValidator {
     if (!isResolvedLegacyTarget(target)) {
       return unsupported();
     }
-    const built = state.compileChild(target);
-    slot.fn = built;
-    const result = schema.__$repeated === true ? wrapper : built;
-    state.memo.set(schema, result);
-    return result;
+    return finish(state.compileChild(target));
   }
 
   const checks: Check[] = [];
@@ -264,11 +266,7 @@ function compileNode(state: DriverState, node: unknown): FastValidator {
     }
     compileOnce(KEYWORD_COMPILERS[key as keyof JsonSchemaAll]);
   }
-  const built = combine(checks);
-  slot.fn = built;
-  const result = schema.__$repeated === true ? wrapper : built;
-  state.memo.set(schema, result);
-  return result;
+  return finish(combine(checks));
 }
 
 /**
@@ -285,7 +283,7 @@ export function buildFastValidator(schema: JsonSchemaInternal, ctx: ZSchemaBase)
     return undefined;
   }
   const limit = resolveMaxDataDepth(ctx.options.maxDataDepth);
-  const run: DataDepthRun = { left: limit, limit, epoch: 0 };
+  const run: DataDepthRun = { left: limit, limit };
   const state: DriverState = {
     ctx,
     root: schema,

@@ -1,0 +1,126 @@
+import type { JsonSchemaInternal } from '../json-schema-versions.js';
+import type { Report } from '../report.js';
+
+/**
+ * The result of validating one data object against one repeated recursive subschema, with the state the result
+ * depends on.
+ *
+ * @internal
+ */
+export interface ResultMemoEntry {
+  depthLeft: number;
+  unevaluated: boolean;
+  /** The meta-schema of the root schema, which decides the vocabularies of nodes that declare none. */
+  rootMeta: unknown;
+  /** Whether the run read the stacks below; when it did not, the result holds under any stacks. */
+  stackDependent: boolean;
+  dynamicScope: JsonSchemaInternal[];
+  recursiveAnchors: JsonSchemaInternal[];
+  valid: boolean;
+}
+
+/** What a report held before a repeated node ran, to tell afterwards whether the run can be stored. */
+export interface RunStart {
+  errors: number;
+  asyncTasks: number;
+  deferredTasks: number;
+  depthLeft: number;
+  unevaluated: boolean;
+  rootMeta: unknown;
+  stackReads: number;
+}
+
+const EMPTY_STACK: JsonSchemaInternal[] = [];
+
+function sameStack(a: JsonSchemaInternal[], b: JsonSchemaInternal[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function deferredTaskCount(report: Report): number {
+  return report.deferredAsyncTasks === undefined ? 0 : report.deferredAsyncTasks.length;
+}
+
+/** The root schema's meta-schema as `validate` will see it: a node without its own one falls back to this. */
+function rootMetaOf(report: Report, schema: JsonSchemaInternal): unknown {
+  return (report.rootSchema ?? schema).__$schemaResolved;
+}
+
+/**
+ * The earlier result for `json` at `schema` when everything it depends on matches: the remaining data depth,
+ * whether `json` is the unevaluated instance, the root meta-schema, and the dynamic scope and recursive anchor
+ * stacks when the run read them.
+ */
+export function findReusable(report: Report, schema: JsonSchemaInternal, json: object): ResultMemoEntry | undefined {
+  const entry = report.run.resultMemo?.get(schema)?.get(json);
+  if (
+    entry === undefined ||
+    entry.depthLeft !== report.dataDepthLeft ||
+    entry.unevaluated !== (report.__$unevaluatedInstance === json) ||
+    entry.rootMeta !== rootMetaOf(report, schema)
+  ) {
+    return undefined;
+  }
+  if (entry.stackDependent) {
+    if (
+      !sameStack(entry.dynamicScope, report.__$dynamicScopeStack) ||
+      !sameStack(entry.recursiveAnchors, report.__$recursiveAnchorStack)
+    ) {
+      return undefined;
+    }
+    report.run.stackReads++;
+  }
+  return entry;
+}
+
+/** Records the state of `report` before a repeated node runs. */
+export function captureStart(report: Report, schema: JsonSchemaInternal, json: object): RunStart {
+  return {
+    errors: report.errors.length,
+    asyncTasks: report.asyncTasks.length,
+    deferredTasks: deferredTaskCount(report),
+    depthLeft: report.dataDepthLeft,
+    unevaluated: report.__$unevaluatedInstance === json,
+    rootMeta: rootMetaOf(report, schema),
+    stackReads: report.run.stackReads,
+  };
+}
+
+/**
+ * Stores the result of a run that began at `start`. Valid results are always stored. Invalid ones are stored only
+ * in a validity-only report, because a report that keeps details needs them rebuilt. Nothing is stored when the run
+ * queued async tasks, when the report was truncated (it can hide errors), or when an entry exists for the object.
+ */
+export function storeResult(report: Report, schema: JsonSchemaInternal, json: object, start: RunStart): void {
+  if (report.asyncTasks.length !== start.asyncTasks || deferredTaskCount(report) !== start.deferredTasks) {
+    return;
+  }
+  const valid = report.errors.length === start.errors && !report.errorsTruncated;
+  if (!valid && !(report.validityOnly && report.errors.length > start.errors)) {
+    return;
+  }
+  let byJson = report.run.resultMemo?.get(schema);
+  if (byJson === undefined) {
+    byJson = new Map();
+    (report.run.resultMemo ??= new Map()).set(schema, byJson);
+  } else if (byJson.has(json)) {
+    return;
+  }
+  const stackDependent = report.run.stackReads !== start.stackReads;
+  byJson.set(json, {
+    depthLeft: start.depthLeft,
+    unevaluated: start.unevaluated,
+    rootMeta: start.rootMeta,
+    stackDependent,
+    dynamicScope: stackDependent ? report.__$dynamicScopeStack.slice() : EMPTY_STACK,
+    recursiveAnchors: stackDependent ? report.__$recursiveAnchorStack.slice() : EMPTY_STACK,
+    valid,
+  });
+}

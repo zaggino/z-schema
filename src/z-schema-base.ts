@@ -27,9 +27,6 @@ import { getRemotePath } from './utils/uri.js';
 import { isObject, whatIs } from './utils/what-is.js';
 import { defaultOptions, normalizeOptions, resolveMaxDataDepth, resolveMaxErrors } from './z-schema-options.js';
 
-/** Source of `DataDepthRun.epoch` values: one per fast-validator run, across all validators. */
-let fastRunEpoch = 0;
-
 export interface ValidateOptions {
   schemaPath?: string;
   includeErrors?: Array<keyof typeof Errors>;
@@ -372,9 +369,9 @@ export class ZSchemaBase {
     // nested in another call of the same validator (a custom format function that validates against the same schema).
     const { depth } = fast;
     const saved = depth.left;
-    const savedEpoch = depth.epoch;
+    const savedMemo = depth.memo;
     depth.left = depth.limit;
-    depth.epoch = ++fastRunEpoch;
+    depth.memo = undefined;
     try {
       return fast.check(json);
     } catch (error) {
@@ -385,7 +382,7 @@ export class ZSchemaBase {
       return false;
     } finally {
       depth.left = saved;
-      depth.epoch = savedEpoch;
+      depth.memo = savedMemo;
     }
   }
 

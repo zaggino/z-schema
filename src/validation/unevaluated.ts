@@ -341,6 +341,7 @@ function settledPass(r: Report): boolean {
 // ---------------------------------------------------------------------------
 
 export function unevaluatedItemsValidator(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown) {
+  report.run.stackReads++;
   if (!Array.isArray(json)) {
     return;
   }
@@ -433,6 +434,7 @@ export function unevaluatedPropertiesValidator(
   schema: JsonSchemaInternal,
   json: unknown
 ) {
+  report.run.stackReads++;
   if (!isObject(json)) {
     return;
   }

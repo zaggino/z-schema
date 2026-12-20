@@ -75,25 +75,31 @@ const nest = (depth: number, leaf: unknown): unknown => {
 const validTerm = { field: 'a', value: 'b' };
 const invalidTerm = { field: 'a', value: 5 };
 
-const childOnlySchema = (keyword: 'anyOf' | 'allOf') => {
+const STRING_KIND = { type: 'string' };
+
+const childOnlySchema = (keyword: 'anyOf' | 'allOf', kind: Record<string, unknown> = STRING_KIND) => {
   const filters = { type: 'array', items: { $ref: '#/$defs/Filter' } };
   return {
     $ref: '#/$defs/Filter',
     $defs: {
       Filter: { [keyword]: [{ $ref: '#/$defs/A' }, { $ref: '#/$defs/B' }] },
-      A: { type: 'object', properties: { filters, value: { type: 'string' } } },
-      B: { type: 'object', properties: { filters, value: { type: 'string', minLength: 1 } } },
+      A: { type: 'object', properties: { filters, value: { type: 'string' }, kind } },
+      B: { type: 'object', properties: { filters, value: { type: 'string', minLength: 1 }, kind } },
     },
   };
 };
 
-const nestChildren = (depth: number, leaf: unknown): unknown => {
+const nestChildren = (depth: number, leaf: unknown, extra: Record<string, unknown> = {}): unknown => {
   let value = leaf;
   for (let i = 0; i < depth; i++) {
-    value = { filters: [value] };
+    value = { filters: [value], ...extra };
   }
   return value;
 };
+
+const nestKinds = (depth: number, value: unknown): unknown => nestChildren(depth, { value, kind: 'k' }, { kind: 'k' });
+
+const META_URI = 'http://localhost:1234/recursive-schemas-meta.json';
 
 const KEYWORDS = ['anyOf', 'oneOf'] as const;
 const CODES = { anyOf: 'ANY_OF_MISSING', oneOf: 'ONE_OF_MISSING' } as const;
@@ -283,6 +289,150 @@ describe('recursive schemas with repeated subschemas', () => {
     const first = calls;
     expect(validator.validate(nest(4, validTerm), schema).valid).toBe(true);
     expect(calls).toBe(first * 2);
+  });
+
+  describe('members that fail only through their children, work done per validation', () => {
+    for (const keyword of ['allOf', 'anyOf'] as const) {
+      const setup = () => {
+        const counter = { calls: 0 };
+        const validator = ZSchema.create({
+          safe: true,
+          customFormats: {
+            count: () => {
+              counter.calls++;
+              return true;
+            },
+          },
+        });
+        return { counter, validator, schema: childOnlySchema(keyword, { type: 'string', format: 'count' }) };
+      };
+      const depth = 20;
+      const limit = 10 * depth;
+
+      it(
+        `evaluates each level a bounded number of times for valid data (${keyword})`,
+        () => {
+          const { counter, validator, schema } = setup();
+
+          expect(validator.validate(nestKinds(depth, 'x'), schema).valid).toBe(true);
+          expect(counter.calls).toBeGreaterThan(0);
+          expect(counter.calls).toBeLessThanOrEqual(limit);
+
+          counter.calls = 0;
+          expect(validator.validate(nestKinds(depth, 'x'), schema).valid).toBe(true);
+          expect(counter.calls).toBeLessThanOrEqual(limit);
+        },
+        SLOW
+      );
+
+      it(
+        `evaluates each level a bounded number of times for invalid data (${keyword})`,
+        () => {
+          const { counter, validator, schema } = setup();
+
+          expect(validator.validate(nestKinds(depth, 5), schema).valid).toBe(false);
+          const shallow = counter.calls;
+          expect(shallow).toBeGreaterThan(0);
+
+          counter.calls = 0;
+          expect(validator.validate(nestKinds(depth * 2, 5), schema).valid).toBe(false);
+          expect(counter.calls - shallow).toBeLessThanOrEqual(limit);
+        },
+        SLOW
+      );
+    }
+  });
+
+  it('finds a failing async format below a reused subschema', async () => {
+    const validator = ZSchema.create({
+      async: true,
+      safe: true,
+      customFormats: { 'not-bad': (value) => Promise.resolve(value !== 'bad') },
+    });
+    const schema = childOnlySchema('allOf', { type: 'string', format: 'not-bad' });
+    const leaf = { value: 'x', kind: 'bad' };
+
+    const invalid = await validator.validate(nestChildren(4, leaf, { kind: 'good' }), schema);
+    expect(invalid.valid).toBe(false);
+    const hasFormatError = (details: DetailLike[] | undefined): boolean =>
+      (details ?? []).some((d) => d.code === 'INVALID_FORMAT' || hasFormatError(d.inner));
+    expect(hasFormatError(invalid.err?.details)).toBe(true);
+
+    const valid = await validator.validate(nestChildren(4, { value: 'x', kind: 'good' }, { kind: 'good' }), schema);
+    expect(valid.valid).toBe(true);
+  });
+
+  describe('maxDataDepth with one object at two depths', () => {
+    const leaf = { field: 'a', value: 'b' };
+    const data = { op: 'and', filters: [leaf, { op: 'and', filters: [{ op: 'and', filters: [leaf] }] }] };
+
+    it('rejects data that is too deep on a fresh validator', () => {
+      const result = ZSchema.create({ safe: true, maxDataDepth: 4 }).validate(data, filterSchema('anyOf'));
+
+      expect(result.valid).toBe(false);
+      expect(result.err?.details?.[0]?.code).toBe('MAX_DATA_DEPTH_EXCEEDED');
+    });
+
+    it('rejects data that is too deep once the schema is cached', () => {
+      const validator = ZSchema.create({ safe: true, maxDataDepth: 4 });
+      const schema = filterSchema('anyOf');
+
+      expect(validator.validate(nest(1, leaf), schema).valid).toBe(true);
+      const result = validator.validate(data, schema);
+      expect(result.valid).toBe(false);
+      expect(result.err?.details?.[0]?.code).toBe('MAX_DATA_DEPTH_EXCEEDED');
+    });
+
+    it('accepts the same data within the limit', () => {
+      const validator = ZSchema.create({ safe: true, maxDataDepth: 8 });
+      const schema = filterSchema('anyOf');
+
+      expect(validator.validate(data, schema).valid).toBe(true);
+      expect(validator.validate(data, schema).valid).toBe(true);
+    });
+  });
+
+  it('sees a change made to the data between two validations of the same object', () => {
+    const validator = ZSchema.create({ safe: true });
+    const schema = filterSchema('anyOf');
+    const leaf: Record<string, unknown> = { field: 'a', value: 'b' };
+    const data = nest(3, leaf);
+
+    expect(validator.validate(data, schema).valid).toBe(true);
+    expect(validator.validate(data, schema).valid).toBe(true);
+    leaf.value = 5;
+    expect(validator.validate(data, schema).valid).toBe(false);
+    leaf.value = 'b';
+    expect(validator.validate(data, schema).valid).toBe(true);
+  });
+
+  describe('a meta-schema without the validation vocabulary', () => {
+    const DRAFT = 'https://json-schema.org/draft/2020-12/schema';
+    const CORE = 'https://json-schema.org/draft/2020-12/vocab/core';
+
+    // N is reached through allOf in the root report and through an anyOf member in a sub-report, whose root is
+    // the member itself and so has no meta-schema listing vocabularies.
+    const schema = {
+      $schema: META_URI,
+      $defs: {
+        N: { type: 'array', properties: { a: { $ref: '#/$defs/N' }, b: { $ref: '#/$defs/N' } } },
+      },
+      allOf: [{ $ref: '#/$defs/N' }],
+      anyOf: [{ $ref: '#/$defs/N' }],
+    };
+
+    it('does not reuse a result under a root with another meta-schema', () => {
+      const validator = ZSchema.create({ safe: true });
+      validator.setRemoteReference(META_URI, {
+        $id: META_URI,
+        $schema: DRAFT,
+        $vocabulary: { [CORE]: true },
+        $dynamicAnchor: 'meta',
+        allOf: [{ $ref: 'https://json-schema.org/draft/2020-12/meta/core' }],
+      });
+
+      expect(validator.validate({}, schema as never).valid).toBe(false);
+    });
   });
 
   describe('members that fail only through their children', () => {

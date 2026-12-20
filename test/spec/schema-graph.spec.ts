@@ -79,15 +79,15 @@ describe('markRepeatedRecursiveNodes', () => {
     expect(marked(root)).toBe(false);
   });
 
-  it('walks a root once and leaves the marks unchanged on a second call', () => {
+  it('leaves the marks unchanged on a second call', () => {
     const { Filter, Group, Negation, Term } = members((n) => `#/$defs/${n}`);
     const root = compiled({ $ref: '#/$defs/Filter', $defs: { Filter, Group, Negation, Term } });
     markRepeatedRecursiveNodes(root);
-    expect(root.__$graphMarked).toBe(true);
-    const defs = root.$defs!;
-    defs.Group.__$repeated = undefined;
+    const defs = root.$defs as Record<string, unknown>;
+    const first = Object.keys(defs).map((name) => marked(defs[name]));
     markRepeatedRecursiveNodes(root);
-    expect(marked(defs.Filter)).toBe(true);
-    expect(defs.Group.__$repeated).toBeUndefined();
+
+    expect(Object.keys(defs).map((name) => marked(defs[name]))).toEqual(first);
+    expect(first).toContain(true);
   });
 });

@@ -89,7 +89,7 @@ function collectGraph(root: JsonSchemaInternal): Graph {
 }
 
 /** Tarjan's algorithm without recursion. Returns the component number of every node. */
-function stronglyConnected(edges: number[][]): { component: number[] } {
+function stronglyConnected(edges: number[][]): number[] {
   const count = edges.length;
   const order: number[] = Array.from<number>({ length: count }).fill(-1);
   const low: number[] = Array.from<number>({ length: count });
@@ -144,14 +144,16 @@ function stronglyConnected(edges: number[][]): { component: number[] } {
       frameNode.pop();
       frameCursor.pop();
       if (frameNode.length > 0) {
-        const parent = frameNode[frameNode.length - 1]; // oxlint-disable-line unicorn/prefer-at
+        // indexed access instead of at(), which is slower on hot paths
+        // oxlint-disable-next-line unicorn/prefer-at
+        const parent = frameNode[frameNode.length - 1];
         if (low[node] < low[parent]) {
           low[parent] = low[node];
         }
       }
     }
   }
-  return { component };
+  return component;
 }
 
 /**
@@ -165,18 +167,18 @@ export function markRepeatedRecursiveNodes(root: JsonSchemaInternal | boolean): 
     return;
   }
   const { nodes, edges } = collectGraph(root);
-  const { component } = stronglyConnected(edges);
-  const cycleEdges: number[] = Array.from<number>({ length: nodes.length }).fill(0);
+  const component = stronglyConnected(edges);
+  const cycleInDegree: number[] = Array.from<number>({ length: nodes.length }).fill(0);
   for (let from = 0; from < nodes.length; from++) {
     const out = edges[from];
     for (let j = 0; j < out.length; j++) {
       if (component[out[j]] === component[from]) {
-        cycleEdges[out[j]]++;
+        cycleInDegree[out[j]]++;
       }
     }
   }
   for (let i = 0; i < nodes.length; i++) {
-    if (cycleEdges[i] >= 2) {
+    if (cycleInDegree[i] >= 2) {
       nodes[i].__$repeated = true;
     }
   }

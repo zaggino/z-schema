@@ -1,6 +1,7 @@
 import type { AsyncTask, TaskProcessFn, TaskResult } from './async-tasks.js';
 import type { ErrorCode, ErrorParam } from './errors.js';
 import type { JsonSchema, JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
+import type { ResultMemoEntry } from './validation/result-reuse.js';
 import type { ValidateCallback, ValidateOptions } from './z-schema-base.js';
 import type { ZSchemaOptions } from './z-schema-options.js';
 
@@ -14,22 +15,6 @@ import { jsonSymbol, schemaSymbol } from './utils/symbols.js';
 import { isAbsoluteUri } from './utils/uri.js';
 import { isObject } from './utils/what-is.js';
 import { resolveMaxDataDepth } from './z-schema-options.js';
-
-/**
- * The result of validating one data object against one repeated recursive subschema, with the state the result
- * depends on.
- *
- * @internal
- */
-export interface ResultMemoEntry {
-  depthLeft: number;
-  unevaluated: boolean;
-  /** Whether the run read the stacks below; when it did not, the result holds under any stacks. */
-  stackDependent: boolean;
-  dynamicScope: JsonSchemaInternal[];
-  recursiveAnchors: JsonSchemaInternal[];
-  valid: boolean;
-}
 
 /**
  * State of one data validation, shared by its root report and every sub-report.
@@ -46,7 +31,22 @@ export interface ValidationRun {
   limit: number;
   /** Results of repeated recursive subschemas, by schema node and then by data object; created on first use. */
   resultMemo?: Map<object, Map<object, ResultMemoEntry>>;
+  /**
+   * Counts every point where a result can depend on the dynamic scope or recursive anchor stacks: resolving a
+   * `$recursiveRef` or `$dynamicRef`, collecting annotations for `unevaluated*`, and reusing a result that depends on
+   * them. A run during which it did not change gives the same result under any stacks.
+   */
+  stackReads: number;
 }
+
+/** Stands in for the detail of a reused invalid result in a validity-only report. */
+const REUSED_FAILURE: SchemaErrorDetail = Object.freeze({
+  message: 'JSON_OBJECT_VALIDATION_FAILED',
+  code: 'JSON_OBJECT_VALIDATION_FAILED',
+  params: [],
+  path: '#/',
+  schemaPath: [],
+});
 
 export interface SchemaErrorDetail {
   /**
@@ -473,7 +473,7 @@ export class Report {
       this.__$recursiveAnchorStack = [];
       this.__$dynamicScopeStack = [];
       this.__validationResultCache = new Map();
-      this.run = { built: 0, limit: Infinity };
+      this.run = { built: 0, limit: Infinity, stackReads: 0 };
     }
   }
 
@@ -681,6 +681,17 @@ export class Report {
     return this.errors.length > 0 && this.run.built >= this.run.limit;
   }
 
+  /**
+   * Records that a reused result was invalid. Validity-only details are never adopted, so the shared object is
+   * never shown or changed.
+   *
+   * @internal
+   */
+  addReusedFailure(): void {
+    this.errors.push(REUSED_FAILURE);
+    this.errorCount++;
+  }
+
   addCustomError(
     errorCode: ErrorCode,
     errorMessage: string,
@@ -701,14 +712,16 @@ export class Report {
     const safeParams = areParamsSafe(params);
     const excluded =
       Array.isArray(this.validateOptions.excludeErrors) && this.validateOptions.excludeErrors.includes(errorCode);
-    if (safeParams && excluded) {
-      return;
-    }
-    if (safeParams && this.isFull()) {
-      this.errorsTruncated = true;
+    if (safeParams) {
+      if (excluded) {
+        return;
+      }
       // a detail the limit leaves out still counts as work: a full report must not keep the budget from running out
       this.run.built++;
-      return;
+      if (this.isFull()) {
+        this.errorsTruncated = true;
+        return;
+      }
     }
 
     // snapshot: path arrays keep mutating as traversal continues
@@ -782,7 +795,6 @@ export class Report {
     if (safeParams) {
       this.errors.push(this.deferErrors ? pending : pending.materialize());
       this.errorCount += size;
-      this.run.built++;
       return;
     }
 
@@ -791,13 +803,12 @@ export class Report {
     if (excluded) {
       return;
     }
+    this.run.built++;
     if (this.isFull()) {
       this.errorsTruncated = true;
-      this.run.built++;
       return;
     }
     this.errors.push(detail);
     this.errorCount += size;
-    this.run.built++;
   }
 }
