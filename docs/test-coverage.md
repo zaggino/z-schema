@@ -7,16 +7,17 @@ Line coverage status: **high**
 | File                          |  Line % | Statement % | Function % | Branch % |
 | ----------------------------- | ------: | ----------: | ---------: | -------: |
 | src/async-tasks.ts            |     95% |         95% |       100% |      92% |
-| src/compiled-schema-cache.ts  |     94% |         94% |        95% |      94% |
+| src/compiled-schema-cache.ts  |     95% |         95% |        95% |      95% |
 | src/errors.ts                 |    100% |        100% |       100% |     100% |
-| src/fast-validator.ts         |     97% |         97% |        90% |      96% |
+| src/fast-validator.ts         |     97% |         97% |        92% |      94% |
 | src/format-validators.ts      |     97% |         97% |       100% |      95% |
 | src/json-schema-versions.ts   |    100% |        100% |       100% |     100% |
 | src/json-schema.ts            |     99% |         99% |       100% |      99% |
-| src/json-validation.ts        |     96% |         96% |        86% |      94% |
+| src/json-validation.ts        |     95% |         94% |        85% |      91% |
 | src/report.ts                 |     89% |         89% |        74% |      87% |
 | src/schema-cache.ts           |     96% |         96% |       100% |      93% |
 | src/schema-compiler.ts        |     95% |         95% |       100% |      92% |
+| src/schema-graph.ts           |     99% |         99% |       100% |      96% |
 | src/schema-validator.ts       |     81% |         81% |       100% |      78% |
 | src/utils/array.ts            |    100% |        100% |       100% |     100% |
 | src/utils/base64.ts           |     61% |         61% |       100% |      63% |
@@ -52,4 +53,4 @@ Line coverage status: **high**
 | src/z-schema-reader.ts        |    100% |        100% |       100% |     100% |
 | src/z-schema-versions.ts      |    100% |        100% |       100% |      75% |
 | src/z-schema.ts               |     93% |         93% |        97% |      94% |
-| **Total**                     | **94%** |     **95%** |    **96%** |  **92%** |
+| **Total**                     | **94%** |     **95%** |    **95%** |  **92%** |
