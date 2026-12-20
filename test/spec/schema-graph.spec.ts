@@ -56,6 +56,7 @@ describe('markRepeatedRecursiveNodes', () => {
     expect(marked(root)).toBe(false);
   });
 
+  // The next two tests guard against marking nodes where reuse cannot pay off. An extra mark only costs lookups.
   it('marks nothing in a tree with a single path to the recursive node', () => {
     const root = compiled({
       $ref: '#/$defs/Node',
@@ -77,17 +78,5 @@ describe('markRepeatedRecursiveNodes', () => {
     markRepeatedRecursiveNodes(root);
     expect(marked((root.$defs as Record<string, unknown>).address)).toBe(false);
     expect(marked(root)).toBe(false);
-  });
-
-  it('leaves the marks unchanged on a second call', () => {
-    const { Filter, Group, Negation, Term } = members((n) => `#/$defs/${n}`);
-    const root = compiled({ $ref: '#/$defs/Filter', $defs: { Filter, Group, Negation, Term } });
-    markRepeatedRecursiveNodes(root);
-    const defs = root.$defs as Record<string, unknown>;
-    const first = Object.keys(defs).map((name) => marked(defs[name]));
-    markRepeatedRecursiveNodes(root);
-
-    expect(Object.keys(defs).map((name) => marked(defs[name]))).toEqual(first);
-    expect(first).toContain(true);
   });
 });

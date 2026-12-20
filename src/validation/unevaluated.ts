@@ -309,7 +309,9 @@ function collectEvaluated(
   }
 
   // $recursiveRef
-  const recursiveTarget = resolveRecursiveRef(currentSchema, report.__$recursiveAnchorStack);
+  const recursiveTarget = currentSchema.__$recursiveRefResolved
+    ? resolveRecursiveRef(currentSchema, report.readRecursiveAnchors())
+    : undefined;
   if (
     recursiveTarget &&
     recursiveTarget !== currentSchema &&
@@ -319,7 +321,9 @@ function collectEvaluated(
   }
 
   // $dynamicRef
-  const dynamicTarget = resolveDynamicRef(currentSchema, report.__$dynamicScopeStack);
+  const dynamicTarget = currentSchema.__$dynamicRefResolved
+    ? resolveDynamicRef(currentSchema, report.readDynamicScope())
+    : undefined;
   if (
     dynamicTarget &&
     dynamicTarget !== currentSchema &&
@@ -341,7 +345,6 @@ function settledPass(r: Report): boolean {
 // ---------------------------------------------------------------------------
 
 export function unevaluatedItemsValidator(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown) {
-  report.run.stackReads++;
   if (!Array.isArray(json)) {
     return;
   }
@@ -434,7 +437,6 @@ export function unevaluatedPropertiesValidator(
   schema: JsonSchemaInternal,
   json: unknown
 ) {
-  report.run.stackReads++;
   if (!isObject(json)) {
     return;
   }

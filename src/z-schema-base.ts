@@ -237,6 +237,12 @@ export class ZSchemaBase {
       report.dataDepthLeft = resolveMaxDataDepth(this.options.maxDataDepth);
       markRepeatedRecursiveNodes(_schema);
       validateJson(this, report, _schema, json);
+      if (!callback) {
+        // Errors keep a reference to their report, so the stored results would live as long as the errors do.
+        // With a callback, `processAsyncTasks` releases them once the tasks have settled. A throw needs no release:
+        // the report is not reachable from what is thrown.
+        report.run.resultMemo = undefined;
+      }
     }
 
     if (callback) {

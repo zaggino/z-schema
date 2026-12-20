@@ -39,8 +39,8 @@ export interface ValidationRun {
   stackReads: number;
 }
 
-/** Stands in for the detail of a reused invalid result in a validity-only report. */
-const REUSED_FAILURE: SchemaErrorDetail = Object.freeze({
+/** Stands in for every detail a validity-only report records. */
+const VALIDITY_FAILURE: SchemaErrorDetail = Object.freeze({
   message: 'JSON_OBJECT_VALIDATION_FAILED',
   code: 'JSON_OBJECT_VALIDATION_FAILED',
   params: [],
@@ -569,6 +569,7 @@ export class Report {
     drainTasks(this, {
       topLevel: { timeout: timeout || 2000 },
       onComplete: () => {
+        this.run.resultMemo = undefined;
         // Async tasks that settled after the first error can add more; breakOnFirstError promises one.
         if (this.options.breakOnFirstError && this.errors.length > 1) {
           this.errors.length = 1;
@@ -578,6 +579,7 @@ export class Report {
         callback(err, valid);
       },
       onAbort: (error) => {
+        this.run.resultMemo = undefined;
         const err = toValidateError(error);
         deferToTimer(() => {
           callback(err, false);
@@ -682,14 +684,36 @@ export class Report {
   }
 
   /**
-   * Records that a reused result was invalid. Validity-only details are never adopted, so the shared object is
-   * never shown or changed.
+   * Records one error in a validity-only report, either a reused invalid result or an error found while validating.
+   * Validity-only details are never adopted, so the shared object is never shown or changed.
    *
    * @internal
    */
-  addReusedFailure(): void {
-    this.errors.push(REUSED_FAILURE);
+  addValidityFailure(): void {
+    this.errors.push(VALIDITY_FAILURE);
     this.errorCount++;
+  }
+
+  /**
+   * The dynamic scope stack, for resolving a `$dynamicRef` or collecting annotations. Counts the read, so a stored
+   * result knows it depends on the stack.
+   *
+   * @internal
+   */
+  readDynamicScope(): JsonSchemaInternal[] {
+    this.run.stackReads++;
+    return this.__$dynamicScopeStack;
+  }
+
+  /**
+   * The recursive anchor stack, for resolving a `$recursiveRef` or collecting annotations. Counts the read, so a
+   * stored result knows it depends on the stack.
+   *
+   * @internal
+   */
+  readRecursiveAnchors(): JsonSchemaInternal[] {
+    this.run.stackReads++;
+    return this.__$recursiveAnchorStack;
   }
 
   addCustomError(
@@ -718,6 +742,10 @@ export class Report {
       }
       // a detail the limit leaves out still counts as work: a full report must not keep the budget from running out
       this.run.built++;
+      if (this.validityOnly) {
+        this.addValidityFailure();
+        return;
+      }
       if (this.isFull()) {
         this.errorsTruncated = true;
         return;
@@ -804,6 +832,10 @@ export class Report {
       return;
     }
     this.run.built++;
+    if (this.validityOnly) {
+      this.addValidityFailure();
+      return;
+    }
     if (this.isFull()) {
       this.errorsTruncated = true;
       return;

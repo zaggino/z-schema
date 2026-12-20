@@ -1,5 +1,6 @@
 import type { JsonSchemaInternal } from '../json-schema-versions.js';
 import type { Report } from '../report.js';
+import type { ZSchemaBase } from '../z-schema-base.js';
 
 /**
  * The result of validating one data object against one repeated recursive subschema, with the state the result
@@ -54,14 +55,26 @@ function rootMetaOf(report: Report, schema: JsonSchemaInternal): unknown {
 }
 
 /**
- * The earlier result for `json` at `schema` when everything it depends on matches: the remaining data depth,
- * whether `json` is the unevaluated instance, the root meta-schema, and the dynamic scope and recursive anchor
- * stacks when the run read them.
+ * Whether a repeated node may reuse or store results in `report`. Not with a `customValidator`, which is called for
+ * every value, and not when `breakOnFirstError` has already stopped the report at entry.
+ */
+export function canReuse(ctx: ZSchemaBase, report: Report): boolean {
+  return (
+    typeof ctx.options.customValidator !== 'function' && !(ctx.options.breakOnFirstError && report.errors.length > 0)
+  );
+}
+
+/**
+ * The earlier result for `json` at `schema` that `report` can use, when everything it depends on matches: the
+ * remaining data depth, whether `json` is the unevaluated instance, the root meta-schema, and the dynamic scope and
+ * recursive anchor stacks when the run read them. An invalid result is usable only in a validity-only report, because
+ * any other report needs the details rebuilt.
  */
 export function findReusable(report: Report, schema: JsonSchemaInternal, json: object): ResultMemoEntry | undefined {
   const entry = report.run.resultMemo?.get(schema)?.get(json);
   if (
     entry === undefined ||
+    (!entry.valid && !report.validityOnly) ||
     entry.depthLeft !== report.dataDepthLeft ||
     entry.unevaluated !== (report.__$unevaluatedInstance === json) ||
     entry.rootMeta !== rootMetaOf(report, schema)

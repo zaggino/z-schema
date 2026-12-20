@@ -48,7 +48,7 @@ import {
   requiredValidator,
 } from './validation/object.js';
 import { resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
-import { findReusable, captureStart, storeResult } from './validation/result-reuse.js';
+import { canReuse, findReusable, captureStart, storeResult } from './validation/result-reuse.js';
 import {
   deferUntilAsyncTasksComplete,
   runAfterPending,
@@ -615,17 +615,16 @@ function runCustomValidator(
  * of an earlier run of the same node on the same object (see `result-reuse.ts` for what a result depends on).
  */
 function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: object): boolean {
+  if (!canReuse(ctx, report)) {
+    return validate(ctx, report, schema, json, false);
+  }
   const entry = findReusable(report, schema, json);
   if (entry !== undefined) {
     if (entry.valid) {
       return true;
     }
-    if (report.validityOnly) {
-      report.addReusedFailure();
-      return false;
-    }
-    // An invalid result in a report that keeps details runs again, and is not stored again.
-    return validate(ctx, report, schema, json, false);
+    report.addValidityFailure();
+    return false;
   }
   const start = captureStart(report, schema, json);
   const result = validate(ctx, report, schema, json, false);
@@ -672,14 +671,7 @@ export function validate(
   }
 
   // The data type is tested first: most nodes validate primitives, and the mark is absent on most schema objects.
-  if (
-    reuse &&
-    typeof json === 'object' &&
-    json !== null &&
-    schema.__$repeated === true &&
-    typeof ctx.options.customValidator !== 'function' &&
-    !(ctx.options.breakOnFirstError && report.errors.length > 0)
-  ) {
+  if (reuse && typeof json === 'object' && json !== null && schema.__$repeated === true) {
     return validateRepeated(ctx, report, schema, json);
   }
 
@@ -753,11 +745,10 @@ export function validate(
 
   // follow schema.$recursiveRef keys
   if (schema.$recursiveRef !== undefined) {
-    report.run.stackReads++;
     const applySiblingKeywordsWithRecursiveRef = isModernDraft(ctx.options.version);
 
     if (applySiblingKeywordsWithRecursiveRef) {
-      const recursiveRefTarget = resolveRecursiveRef(schema, recursiveAnchorStack);
+      const recursiveRefTarget = resolveRecursiveRef(schema, report.readRecursiveAnchors());
 
       if (recursiveRefTarget) {
         validate(ctx, report, recursiveRefTarget, json);
@@ -769,11 +760,10 @@ export function validate(
 
   // follow schema.$dynamicRef keys
   if (schema.$dynamicRef !== undefined) {
-    report.run.stackReads++;
     const applySiblingKeywordsWithDynamicRef = ctx.options.version === 'draft2020-12';
 
     if (applySiblingKeywordsWithDynamicRef) {
-      const dynamicRefTarget = resolveDynamicRef(schema, dynamicScopeStack);
+      const dynamicRefTarget = resolveDynamicRef(schema, report.readDynamicScope());
 
       if (dynamicRefTarget === undefined) {
         report.addError('REF_UNRESOLVED', [schema.$dynamicRef], undefined, schema);
@@ -842,6 +832,7 @@ export function validate(
     runFirstKeyOnly(ctx, report, schema, json, validationVocabularyEnabled);
   }
   const loopEnd = exactStop ? 0 : keys.length;
+  let spent = false;
   for (let i = 0; i < loopEnd; i++) {
     const key = keys[i];
     if (key === 'unevaluatedItems' || key === 'unevaluatedProperties') {
@@ -859,13 +850,14 @@ export function validate(
     }
     if (i < loopEnd - 1 && report.isSpent()) {
       report.errorsTruncated = true;
+      spent = true;
       break;
     }
   }
 
   // Run unevaluated* validators after all others have cached their combinator results.
   // If this node's applicators queued async tasks, the check is deferred until they complete.
-  if (deferredUnevaluatedKeys !== undefined && !(report.errors.length > 0 && ctx.options.breakOnFirstError)) {
+  if (!spent && deferredUnevaluatedKeys !== undefined && !(report.errors.length > 0 && ctx.options.breakOnFirstError)) {
     const unevaluatedKeys = deferredUnevaluatedKeys;
     if (report.asyncTasks.length > asyncTasksBefore) {
       // The hook is chained after this decision: it may queue more async work (an async unevaluated* schema),
@@ -886,7 +878,7 @@ export function validate(
     }
   }
 
-  if (!overLimit && (report.errors.length === 0 || ctx.options.breakOnFirstError === false)) {
+  if (!spent && !overLimit && (report.errors.length === 0 || ctx.options.breakOnFirstError === false)) {
     if (Array.isArray(json)) {
       recurseArray(ctx, report, schema, json);
     } else if (isObject(json)) {

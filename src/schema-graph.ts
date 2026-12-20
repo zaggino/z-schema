@@ -1,6 +1,7 @@
 import type { JsonSchemaInternal } from './json-schema-versions.js';
 
-import { AT_DATA, AT_MAP, AT_SCHEMA, isInternalKey, NON_SCHEMA_KEYWORDS_SET, walkPosition } from './json-schema.js';
+import { AT_DATA, AT_MAP, AT_SCHEMA, walkPosition } from './json-schema.js';
+import { isObject } from './utils/what-is.js';
 
 /**
  * Marks the subschemas of a compiled schema where reusing a result within one validation can pay off.
@@ -22,10 +23,6 @@ interface Graph {
 
 const REF_TARGET_KEYS = ['__$refResolved', '__$recursiveRefResolved', '__$dynamicRefResolved'] as const;
 
-function isSchemaObject(value: unknown): value is JsonSchemaInternal {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function collectGraph(root: JsonSchemaInternal): Graph {
   const index = new Map<object, number>();
   const nodes: JsonSchemaInternal[] = [];
@@ -45,8 +42,8 @@ function collectGraph(root: JsonSchemaInternal): Graph {
     return id;
   };
   const link = (from: number, child: unknown): void => {
-    if (isSchemaObject(child)) {
-      const to = visit(child);
+    if (isObject(child)) {
+      const to = visit(child as JsonSchemaInternal);
       edges[from].push(to);
     }
   };
@@ -58,7 +55,7 @@ function collectGraph(root: JsonSchemaInternal): Graph {
     const keys = Object.keys(node);
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
-      if (isInternalKey(key) || key === '$defs' || key === 'definitions' || NON_SCHEMA_KEYWORDS_SET.has(key)) {
+      if (key === '$defs' || key === 'definitions') {
         continue;
       }
       const value = node[key];
@@ -67,10 +64,11 @@ function collectGraph(root: JsonSchemaInternal): Graph {
         continue;
       }
       if (position === AT_MAP) {
-        if (isSchemaObject(value)) {
-          const names = Object.keys(value);
+        if (isObject(value)) {
+          const map = value as Record<string, unknown>;
+          const names = Object.keys(map);
           for (let j = 0; j < names.length; j++) {
-            link(from, (value as Record<string, unknown>)[names[j]]);
+            link(from, map[names[j]]);
           }
         }
       } else if (Array.isArray(value)) {
@@ -163,7 +161,7 @@ function stronglyConnected(edges: number[][]): number[] {
  * @param root - A compiled schema whose references are resolved.
  */
 export function markRepeatedRecursiveNodes(root: JsonSchemaInternal | boolean): void {
-  if (!isSchemaObject(root) || root.__$graphMarked === true) {
+  if (!isObject(root) || root.__$graphMarked === true) {
     return;
   }
   const { nodes, edges } = collectGraph(root);
