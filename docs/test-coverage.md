@@ -13,8 +13,8 @@ Line coverage status: **high**
 | src/format-validators.ts       |     97% |         97% |       100% |      95% |
 | src/json-schema-versions.ts    |    100% |        100% |       100% |     100% |
 | src/json-schema.ts             |     99% |         99% |       100% |      99% |
-| src/json-validation.ts         |     97% |         96% |        86% |      94% |
-| src/report.ts                  |     89% |         89% |        76% |      87% |
+| src/json-validation.ts         |     96% |         96% |        86% |      94% |
+| src/report.ts                  |     91% |         91% |        77% |      88% |
 | src/schema-cache.ts            |     96% |         96% |       100% |      93% |
 | src/schema-compiler.ts         |     95% |         95% |       100% |      92% |
 | src/schema-graph.ts            |    100% |        100% |       100% |      98% |
@@ -43,7 +43,7 @@ Line coverage status: **high**
 | src/validation/numeric.ts      |     94% |         94% |       100% |      95% |
 | src/validation/object.ts       |     97% |         97% |       100% |      96% |
 | src/validation/ref.ts          |     94% |         94% |       100% |      90% |
-| src/validation/result-reuse.ts |     72% |         70% |        86% |      72% |
+| src/validation/result-reuse.ts |     77% |         75% |        86% |      75% |
 | src/validation/shared.ts       |     98% |         98% |       100% |      95% |
 | src/validation/size-limits.ts  |    100% |        100% |       100% |     100% |
 | src/validation/string.ts       |     92% |         92% |       100% |      91% |
@@ -54,4 +54,4 @@ Line coverage status: **high**
 | src/z-schema-reader.ts         |    100% |        100% |       100% |     100% |
 | src/z-schema-versions.ts       |    100% |        100% |       100% |      75% |
 | src/z-schema.ts                |     93% |         93% |        97% |      94% |
-| **Total**                      | **94%** |     **95%** |    **96%** |  **92%** |
+| **Total**                      | **95%** |     **95%** |    **96%** |  **92%** |
