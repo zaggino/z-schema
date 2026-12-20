@@ -622,51 +622,11 @@ function runCustomValidator(
   planEpoch++;
 }
 
-// ---------------------------------------------------------------------------
-// validate — main entry point
-// ---------------------------------------------------------------------------
-
-export function validate(
-  ctx: ZSchemaBase,
-  report: Report,
-  schema: boolean | JsonSchemaInternal,
-  json: unknown
-): boolean {
-  report.commonErrorMessage = 'JSON_OBJECT_VALIDATION_FAILED';
-
-  if (schema === true) {
-    return true;
-  }
-
-  if (schema === false) {
-    report.addError('SCHEMA_IS_FALSE', [], undefined, schema);
-    return false;
-  }
-
-  // check if schema is an object
-  if (!isObject(schema)) {
-    report.addError('SCHEMA_NOT_AN_OBJECT', [whatIs(schema)], undefined, schema);
-    return false;
-  }
-
-  // The report already has an error and the validation has built as many error details as it may (see
-  // `Report.isSpent`): nothing found from here on changes the result.
-  if (report.isSpent()) {
-    report.errorsTruncated = true;
-    return false;
-  }
-
-  if (
-    schema.__$repeated === true &&
-    typeof json === 'object' &&
-    json !== null &&
-    typeof ctx.options.customValidator !== 'function' &&
-    !(ctx.options.breakOnFirstError && report.errors.length > 0)
-  ) {
-    return validateRepeated(ctx, report, schema, json);
-  }
-  return validateNode(ctx, report, schema, json);
-}
+/**
+ * The node `validateRepeated` is running through `validate`: that one call skips the reuse check. Set right before
+ * the call and cleared by it, so no other node sees it.
+ */
+let reuseBypass: JsonSchemaInternal | undefined;
 
 /**
  * Detail stored in a validity-only report when an earlier invalid result is reused. Never shown: a validity-only
@@ -701,7 +661,7 @@ function sameStack(a: JsonSchemaInternal[], b: JsonSchemaInternal[]): boolean {
  * recursive anchor stacks.
  */
 function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: object): boolean {
-  let byJson = report.__resultMemo.get(schema);
+  let byJson = report.run.resultMemo?.get(schema);
   const entry = byJson?.get(json);
   if (
     entry !== undefined &&
@@ -723,7 +683,7 @@ function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIn
       return false;
     }
     // An invalid result in a report that keeps details runs again, and is not stored again.
-    return validateNode(ctx, report, schema, json);
+    return runRepeatedNode(ctx, report, schema, json);
   }
 
   const errorsBefore = report.errors.length;
@@ -732,7 +692,7 @@ function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIn
   const depthLeft = report.dataDepthLeft;
   const unevaluated = report.__$unevaluatedInstance === json;
   const stackReadsBefore = stackReads;
-  const result = validateNode(ctx, report, schema, json);
+  const result = runRepeatedNode(ctx, report, schema, json);
 
   if (
     report.asyncTasks.length !== asyncBefore ||
@@ -747,7 +707,7 @@ function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIn
   if (valid || (report.validityOnly && report.errors.length > errorsBefore)) {
     if (byJson === undefined) {
       byJson = new Map();
-      report.__resultMemo.set(schema, byJson);
+      (report.run.resultMemo ??= new Map()).set(schema, byJson);
     }
     const stackDependent = stackReads !== stackReadsBefore;
     byJson.set(json, {
@@ -762,7 +722,57 @@ function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIn
   return result;
 }
 
-function validateNode(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown): boolean {
+function runRepeatedNode(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: object): boolean {
+  reuseBypass = schema;
+  return validate(ctx, report, schema, json);
+}
+
+// ---------------------------------------------------------------------------
+// validate — main entry point
+// ---------------------------------------------------------------------------
+
+export function validate(
+  ctx: ZSchemaBase,
+  report: Report,
+  schema: boolean | JsonSchemaInternal,
+  json: unknown
+): boolean {
+  report.commonErrorMessage = 'JSON_OBJECT_VALIDATION_FAILED';
+
+  if (schema === true) {
+    return true;
+  }
+
+  if (schema === false) {
+    report.addError('SCHEMA_IS_FALSE', [], undefined, schema);
+    return false;
+  }
+
+  // check if schema is an object
+  if (!isObject(schema)) {
+    report.addError('SCHEMA_NOT_AN_OBJECT', [whatIs(schema)], undefined, schema);
+    return false;
+  }
+
+  // The report already has an error and the validation has built as many error details as it may (see
+  // `Report.isSpent`): nothing found from here on changes the result.
+  if (report.isSpent()) {
+    report.errorsTruncated = true;
+    return false;
+  }
+
+  // The data type is tested first: most nodes validate primitives, and the mark is absent on most schema objects.
+  if (typeof json === 'object' && json !== null && schema.__$repeated === true) {
+    if (reuseBypass === schema) {
+      reuseBypass = undefined;
+    } else if (
+      typeof ctx.options.customValidator !== 'function' &&
+      !(ctx.options.breakOnFirstError && report.errors.length > 0)
+    ) {
+      return validateRepeated(ctx, report, schema, json);
+    }
+  }
+
   // check if schema is empty, everything is valid against empty schema
   let plan = planFor(ctx, schema);
   if (plan.empty) {

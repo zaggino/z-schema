@@ -236,7 +236,7 @@ export class ZSchemaBase {
       // unresolved value (`undefined`, `NaN`) would mean no limit. The root report holds no errors at this
       // point (data validation runs only when the schema phase found none), which is what `errorCount` relies on.
       report.errorLimit = resolveMaxErrors(this.options.maxErrors);
-      report.errorBudget.limit = report.errorLimit * ERROR_BUILD_FACTOR;
+      report.run.limit = report.errorLimit * ERROR_BUILD_FACTOR;
       report.dataDepthLeft = resolveMaxDataDepth(this.options.maxDataDepth);
       markRepeatedRecursiveNodes(_schema);
       validateJson(this, report, _schema, json);

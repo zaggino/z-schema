@@ -31,6 +31,23 @@ export interface ResultMemoEntry {
   valid: boolean;
 }
 
+/**
+ * State of one data validation, shared by its root report and every sub-report.
+ *
+ * @internal
+ */
+export interface ValidationRun {
+  /**
+   * Error details built so far, or left out for lack of room, in all reports of the validation (those of
+   * combinator branches that are later dropped included).
+   */
+  built: number;
+  /** The most error details the validation may build: `maxErrors` times `ERROR_BUILD_FACTOR`. */
+  limit: number;
+  /** Results of repeated recursive subschemas, by schema node and then by data object; created on first use. */
+  resultMemo?: Map<object, Map<object, ResultMemoEntry>>;
+}
+
 export interface SchemaErrorDetail {
   /**
    * Example: "Expected type string but found type array"
@@ -322,13 +339,6 @@ export class Report {
    */
   __$unevaluatedInstance: unknown = undefined;
   __validationResultCache = new Map<unknown, Map<unknown, boolean>>();
-  /**
-   * Results of repeated recursive subschemas, by schema node and then by data object. Shared by a report and
-   * all its sub-reports.
-   *
-   * @internal
-   */
-  __resultMemo: Map<object, Map<object, ResultMemoEntry>>;
   errors: SchemaErrorDetail[] = [];
   json?: unknown;
   path: Array<number | string> = [];
@@ -365,13 +375,11 @@ export class Report {
    */
   errorsTruncated = false;
   /**
-   * Error details built so far by one data validation, or left out for lack of room, in this report and in every
-   * sub-report of it (those of combinator branches that are later dropped included), and the most it may build:
-   * `maxErrors` times `ERROR_BUILD_FACTOR`. One object is shared by a report and all its sub-reports.
+   * State of the data validation this report belongs to, shared with all its sub-reports.
    *
    * @internal
    */
-  errorBudget = { built: 0, limit: Infinity };
+  run: ValidationRun;
   /**
    * A sub-report whose details are never adopted; it only decides validity. Created once the validation has
    * built as many error details as it may.
@@ -422,7 +430,7 @@ export class Report {
     const report = new Report(parent);
     const hasHook = typeof parent.options.customValidator === 'function';
     report.deferErrors = !hasHook;
-    report.validityOnly = parent.validityOnly || (!hasHook && parent.errorBudget.built >= parent.errorBudget.limit);
+    report.validityOnly = parent.validityOnly || (!hasHook && parent.run.built >= parent.run.limit);
     return report;
   }
 
@@ -453,8 +461,7 @@ export class Report {
       // an entry it builds can fit when it is adopted; adoption checks the room again, because the parent may
       // have recorded more errors by then.
       this.errorLimit = parentOrOptions.errorLimit - parentOrOptions.errorCount - 1;
-      this.errorBudget = parentOrOptions.errorBudget;
-      this.__resultMemo = parentOrOptions.__resultMemo;
+      this.run = parentOrOptions.run;
       this.dataDepthLeft = parentOrOptions.dataDepthLeft;
       this.__$recursiveAnchorStack = parentOrOptions.__$recursiveAnchorStack.slice();
       this.__$dynamicScopeStack = parentOrOptions.__$dynamicScopeStack.slice();
@@ -466,7 +473,7 @@ export class Report {
       this.__$recursiveAnchorStack = [];
       this.__$dynamicScopeStack = [];
       this.__validationResultCache = new Map();
-      this.__resultMemo = new Map();
+      this.run = { built: 0, limit: Infinity };
     }
   }
 
@@ -671,7 +678,7 @@ export class Report {
    * @internal
    */
   isSpent(): boolean {
-    return this.errors.length > 0 && this.errorBudget.built >= this.errorBudget.limit;
+    return this.errors.length > 0 && this.run.built >= this.run.limit;
   }
 
   addCustomError(
@@ -700,7 +707,7 @@ export class Report {
     if (safeParams && this.isFull()) {
       this.errorsTruncated = true;
       // a detail the limit leaves out still counts as work: a full report must not keep the budget from running out
-      this.errorBudget.built++;
+      this.run.built++;
       return;
     }
 
@@ -775,7 +782,7 @@ export class Report {
     if (safeParams) {
       this.errors.push(this.deferErrors ? pending : pending.materialize());
       this.errorCount += size;
-      this.errorBudget.built++;
+      this.run.built++;
       return;
     }
 
@@ -786,11 +793,11 @@ export class Report {
     }
     if (this.isFull()) {
       this.errorsTruncated = true;
-      this.errorBudget.built++;
+      this.run.built++;
       return;
     }
     this.errors.push(detail);
     this.errorCount += size;
-    this.errorBudget.built++;
+    this.run.built++;
   }
 }
