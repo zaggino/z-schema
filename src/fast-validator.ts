@@ -10,6 +10,7 @@ import type {
 import type { ZSchemaBase } from './z-schema-base.js';
 
 import { isInternalKey } from './json-schema.js';
+import { markRepeatedRecursiveNodes } from './schema-graph.js';
 import {
   compileContains,
   compileItemKeywords,
@@ -168,6 +169,32 @@ interface DriverState extends BuildState {
   readonly memo: Map<object, FastValidator>;
 }
 
+/**
+ * Wraps the check of a repeated recursive subschema (see `schema-graph.ts`) so a second branch that reaches it with
+ * the same object or array, at the same remaining data depth, reuses the first result. Results live for one run.
+ */
+function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }): FastValidator {
+  const results = new Map<object, { left: number; passed: boolean }>();
+  let epoch = -1;
+  return (json) => {
+    if (typeof json !== 'object' || json === null) {
+      return slot.fn(json);
+    }
+    if (epoch !== run.epoch) {
+      results.clear();
+      ({ epoch } = run);
+    }
+    const known = results.get(json);
+    const { left } = run;
+    if (known !== undefined && known.left === left) {
+      return known.passed;
+    }
+    const passed = slot.fn(json);
+    results.set(json, { left, passed });
+    return passed;
+  };
+}
+
 function compileNode(state: DriverState, node: unknown): FastValidator {
   if (node === true) {
     return ALWAYS_TRUE;
@@ -185,7 +212,9 @@ function compileNode(state: DriverState, node: unknown): FastValidator {
   }
   // Registered before descending so a recursive reference to this node terminates.
   const slot = { fn: ALWAYS_FALSE };
-  state.memo.set(schema, (json) => slot.fn(json));
+  const wrapper: FastValidator =
+    schema.__$repeated === true ? memoizeByData(state.depth, slot) : (json) => slot.fn(json);
+  state.memo.set(schema, wrapper);
 
   // The interpreter evaluates the vocabulary per node against the validation's root schema.
   if (!isValidationVocabularyEnabled(schema, state.root, state.ctx.options.version)) {
@@ -201,8 +230,9 @@ function compileNode(state: DriverState, node: unknown): FastValidator {
     }
     const built = state.compileChild(target);
     slot.fn = built;
-    state.memo.set(schema, built);
-    return built;
+    const result = schema.__$repeated === true ? wrapper : built;
+    state.memo.set(schema, result);
+    return result;
   }
 
   const checks: Check[] = [];
@@ -236,8 +266,9 @@ function compileNode(state: DriverState, node: unknown): FastValidator {
   }
   const built = combine(checks);
   slot.fn = built;
-  state.memo.set(schema, built);
-  return built;
+  const result = schema.__$repeated === true ? wrapper : built;
+  state.memo.set(schema, result);
+  return result;
 }
 
 /**
@@ -254,7 +285,7 @@ export function buildFastValidator(schema: JsonSchemaInternal, ctx: ZSchemaBase)
     return undefined;
   }
   const limit = resolveMaxDataDepth(ctx.options.maxDataDepth);
-  const run: DataDepthRun = { left: limit, limit };
+  const run: DataDepthRun = { left: limit, limit, epoch: 0 };
   const state: DriverState = {
     ctx,
     root: schema,
@@ -264,6 +295,7 @@ export function buildFastValidator(schema: JsonSchemaInternal, ctx: ZSchemaBase)
     compileChild: (child) => compileNode(state, child),
   };
   try {
+    markRepeatedRecursiveNodes(schema);
     const built = compileNode(state, schema);
     // A collector would evaluate an impure (custom) check twice, where the interpreter reuses its first result.
     return state.notes.customFormat && state.notes.rechecks ? undefined : { check: built, depth: run };

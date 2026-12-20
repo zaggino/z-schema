@@ -599,6 +599,8 @@ The result's validity never depends on this option. The reported details are the
 
 `Infinity` turns the limit off. Values below `1` become `1`, fractions are rounded down, and non-numbers fall back to the default. The limit applies to data validation; schema validation (`validateSchema`, `compile`) reports all schema errors. It is independent of `breakOnFirstError`, and `includeErrors` / `excludeErrors` filter before details are counted.
 
+Details are also built for branches of `anyOf` and `oneOf` that are dropped later, so a validation builds more details than it reports. Once it has built (or left out for lack of room) ten times `maxErrors` details, a value that already has an error is not checked further, and combinator branches checked after that only decide validity and add no details. `err.truncated` is then `true`, fewer than `maxErrors` details can be reported, and `inner` lists can be cut short or empty. Validity never changes. `Infinity` turns this off as well.
+
 Default: `1000`
 
 ```javascript

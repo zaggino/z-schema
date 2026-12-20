@@ -15,6 +15,22 @@ import { isAbsoluteUri } from './utils/uri.js';
 import { isObject } from './utils/what-is.js';
 import { resolveMaxDataDepth } from './z-schema-options.js';
 
+/**
+ * The result of validating one data object against one repeated recursive subschema, with the state the result
+ * depends on.
+ *
+ * @internal
+ */
+export interface ResultMemoEntry {
+  depthLeft: number;
+  unevaluated: boolean;
+  /** Whether the run read the stacks below; when it did not, the result holds under any stacks. */
+  stackDependent: boolean;
+  dynamicScope: JsonSchemaInternal[];
+  recursiveAnchors: JsonSchemaInternal[];
+  valid: boolean;
+}
+
 export interface SchemaErrorDetail {
   /**
    * Example: "Expected type string but found type array"
@@ -306,6 +322,13 @@ export class Report {
    */
   __$unevaluatedInstance: unknown = undefined;
   __validationResultCache = new Map<unknown, Map<unknown, boolean>>();
+  /**
+   * Results of repeated recursive subschemas, by schema node and then by data object. Shared by a report and
+   * all its sub-reports.
+   *
+   * @internal
+   */
+  __resultMemo: Map<object, Map<object, ResultMemoEntry>>;
   errors: SchemaErrorDetail[] = [];
   json?: unknown;
   path: Array<number | string> = [];
@@ -341,6 +364,21 @@ export class Report {
    * @internal
    */
   errorsTruncated = false;
+  /**
+   * Error details built so far by one data validation, or left out for lack of room, in this report and in every
+   * sub-report of it (those of combinator branches that are later dropped included), and the most it may build:
+   * `maxErrors` times `ERROR_BUILD_FACTOR`. One object is shared by a report and all its sub-reports.
+   *
+   * @internal
+   */
+  errorBudget = { built: 0, limit: Infinity };
+  /**
+   * A sub-report whose details are never adopted; it only decides validity. Created once the validation has
+   * built as many error details as it may.
+   *
+   * @internal
+   */
+  validityOnly = false;
   /**
    * Levels of data nesting validation may still descend.
    *
@@ -382,7 +420,9 @@ export class Report {
    */
   static createSubReport(parent: Report): Report {
     const report = new Report(parent);
-    report.deferErrors = typeof parent.options.customValidator !== 'function';
+    const hasHook = typeof parent.options.customValidator === 'function';
+    report.deferErrors = !hasHook;
+    report.validityOnly = parent.validityOnly || (!hasHook && parent.errorBudget.built >= parent.errorBudget.limit);
     return report;
   }
 
@@ -413,6 +453,8 @@ export class Report {
       // an entry it builds can fit when it is adopted; adoption checks the room again, because the parent may
       // have recorded more errors by then.
       this.errorLimit = parentOrOptions.errorLimit - parentOrOptions.errorCount - 1;
+      this.errorBudget = parentOrOptions.errorBudget;
+      this.__resultMemo = parentOrOptions.__resultMemo;
       this.dataDepthLeft = parentOrOptions.dataDepthLeft;
       this.__$recursiveAnchorStack = parentOrOptions.__$recursiveAnchorStack.slice();
       this.__$dynamicScopeStack = parentOrOptions.__$dynamicScopeStack.slice();
@@ -424,6 +466,7 @@ export class Report {
       this.__$recursiveAnchorStack = [];
       this.__$dynamicScopeStack = [];
       this.__validationResultCache = new Map();
+      this.__resultMemo = new Map();
     }
   }
 
@@ -620,6 +663,17 @@ export class Report {
     return this.errors.length > 0 && this.errorCount >= this.errorLimit;
   }
 
+  /**
+   * Whether validation into this report stops: it already has an error, so it is not valid whatever else is
+   * found, and the validation has built as many error details as it may. Details are also built for combinator
+   * branches that are dropped later, so this is what ties the work of collecting them to `maxErrors`.
+   *
+   * @internal
+   */
+  isSpent(): boolean {
+    return this.errors.length > 0 && this.errorBudget.built >= this.errorBudget.limit;
+  }
+
   addCustomError(
     errorCode: ErrorCode,
     errorMessage: string,
@@ -645,6 +699,8 @@ export class Report {
     }
     if (safeParams && this.isFull()) {
       this.errorsTruncated = true;
+      // a detail the limit leaves out still counts as work: a full report must not keep the budget from running out
+      this.errorBudget.built++;
       return;
     }
 
@@ -667,6 +723,12 @@ export class Report {
       let full = false;
       for (let si = 0; si < subReports.length; si++) {
         const sub = subReports[si];
+        if (sub.validityOnly) {
+          if (sub.errors.length > 0) {
+            this.errorsTruncated = true;
+          }
+          continue;
+        }
         if (sub.errorsTruncated) {
           this.errorsTruncated = true;
         }
@@ -713,6 +775,7 @@ export class Report {
     if (safeParams) {
       this.errors.push(this.deferErrors ? pending : pending.materialize());
       this.errorCount += size;
+      this.errorBudget.built++;
       return;
     }
 
@@ -723,9 +786,11 @@ export class Report {
     }
     if (this.isFull()) {
       this.errorsTruncated = true;
+      this.errorBudget.built++;
       return;
     }
     this.errors.push(detail);
     this.errorCount += size;
+    this.errorBudget.built++;
   }
 }

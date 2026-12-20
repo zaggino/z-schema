@@ -33,6 +33,8 @@ export const ALWAYS_FALSE: FastValidator = () => false;
 export interface DataDepthRun {
   left: number;
   readonly limit: number;
+  /** Identifies the running validation; per-node result tables reset when it changes (see `_fastAccepts`). */
+  epoch: number;
 }
 
 /** What `buildFastValidator` returns: the check and the run state its closures share. */

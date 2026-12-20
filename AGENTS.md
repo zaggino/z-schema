@@ -37,6 +37,7 @@ src/                  # Library source (TypeScript, ESM)
   schema-validator.ts # Schema-level validation
   json-validation.ts  # JSON validation orchestration (validate, recurse*)
   schema-cache.ts     # Schema caching by URI/id
+  schema-graph.ts     # Marks repeated recursive subschemas (cycle members with several incoming edges) where validation reuses results
   compiled-schema-cache.ts # Per-instance cache of compiled object schemas (keyed by JSON.stringify)
   fast-validator.ts   # Boolean-only closure validator tried before the interpreter on compiled-cache hits; keyword table and driver (keyword compilers live in validation/*.ts)
   errors.ts           # Error codes (Errors enum) and ValidateError class

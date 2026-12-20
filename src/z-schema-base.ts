@@ -17,13 +17,18 @@ import { validate as validateJson } from './json-validation.js';
 import { Report } from './report.js';
 import { prepareRemoteSchema, SchemaCache } from './schema-cache.js';
 import { SchemaCompiler } from './schema-compiler.js';
+import { markRepeatedRecursiveNodes } from './schema-graph.js';
 import { SchemaValidator } from './schema-validator.js';
 import { deepClone } from './utils/clone.js';
+import { ERROR_BUILD_FACTOR } from './utils/constants.js';
 import { sortedKeys } from './utils/json.js';
 import { copyProp } from './utils/properties.js';
 import { getRemotePath } from './utils/uri.js';
 import { isObject, whatIs } from './utils/what-is.js';
 import { defaultOptions, normalizeOptions, resolveMaxDataDepth, resolveMaxErrors } from './z-schema-options.js';
+
+/** Source of `DataDepthRun.epoch` values: one per fast-validator run, across all validators. */
+let fastRunEpoch = 0;
 
 export interface ValidateOptions {
   schemaPath?: string;
@@ -231,7 +236,9 @@ export class ZSchemaBase {
       // unresolved value (`undefined`, `NaN`) would mean no limit. The root report holds no errors at this
       // point (data validation runs only when the schema phase found none), which is what `errorCount` relies on.
       report.errorLimit = resolveMaxErrors(this.options.maxErrors);
+      report.errorBudget.limit = report.errorLimit * ERROR_BUILD_FACTOR;
       report.dataDepthLeft = resolveMaxDataDepth(this.options.maxDataDepth);
+      markRepeatedRecursiveNodes(_schema);
       validateJson(this, report, _schema, json);
     }
 
@@ -365,7 +372,9 @@ export class ZSchemaBase {
     // nested in another call of the same validator (a custom format function that validates against the same schema).
     const { depth } = fast;
     const saved = depth.left;
+    const savedEpoch = depth.epoch;
     depth.left = depth.limit;
+    depth.epoch = ++fastRunEpoch;
     try {
       return fast.check(json);
     } catch (error) {
@@ -376,6 +385,7 @@ export class ZSchemaBase {
       return false;
     } finally {
       depth.left = saved;
+      depth.epoch = savedEpoch;
     }
   }
 
