@@ -9,12 +9,12 @@ Line coverage status: **high**
 | src/async-tasks.ts             |     95% |         95% |       100% |      92% |
 | src/compiled-schema-cache.ts   |     95% |         95% |        95% |      95% |
 | src/errors.ts                  |    100% |        100% |       100% |     100% |
-| src/fast-validator.ts          |     97% |         97% |        92% |      94% |
+| src/fast-validator.ts          |     97% |         97% |        92% |      95% |
 | src/format-validators.ts       |     97% |         97% |       100% |      95% |
 | src/json-schema-versions.ts    |    100% |        100% |       100% |     100% |
 | src/json-schema.ts             |     99% |         99% |       100% |      99% |
 | src/json-validation.ts         |     96% |         96% |        86% |      94% |
-| src/report.ts                  |     91% |         91% |        78% |      88% |
+| src/report.ts                  |     91% |         91% |        79% |      88% |
 | src/schema-cache.ts            |     96% |         96% |       100% |      93% |
 | src/schema-compiler.ts         |     95% |         95% |       100% |      92% |
 | src/schema-graph.ts            |    100% |        100% |       100% |      98% |
