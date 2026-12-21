@@ -1,5 +1,12 @@
 # Changelog
 
+## [12.9.1](https://github.com/zaggino/z-schema/compare/v12.9.0...v12.9.1) (2026-12-21)
+
+
+### Performance Improvements
+
+* reuse results of repeated recursive subschemas within one validation ([#598](https://github.com/zaggino/z-schema/issues/598)) ([61b6992](https://github.com/zaggino/z-schema/commit/61b699216e1b6f68d34d0da1c74bb830433c82b5))
+
 ## [12.9.0](https://github.com/zaggino/z-schema/compare/v12.8.0...v12.9.0) (2026-11-26)
 
 
