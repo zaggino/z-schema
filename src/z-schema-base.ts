@@ -20,7 +20,6 @@ import { SchemaCompiler } from './schema-compiler.js';
 import { markRepeatedRecursiveNodes } from './schema-graph.js';
 import { SchemaValidator } from './schema-validator.js';
 import { deepClone } from './utils/clone.js';
-import { ERROR_BUILD_FACTOR } from './utils/constants.js';
 import { sortedKeys } from './utils/json.js';
 import { copyProp } from './utils/properties.js';
 import { getRemotePath } from './utils/uri.js';
@@ -232,19 +231,16 @@ export class ZSchemaBase {
       // The option is read again on every call because options can be changed on a live validator, and an
       // unresolved value (`undefined`, `NaN`) would mean no limit. The root report holds no errors at this
       // point (data validation runs only when the schema phase found none), which is what `errorCount` relies on.
-      report.errorLimit = resolveMaxErrors(this.options.maxErrors);
-      // the schema phase shares this run: its details must not count against the data budget
-      report.run.built = 0;
-      report.run.resultMemo = undefined;
-      report.run.limit = report.errorLimit * ERROR_BUILD_FACTOR;
-      report.dataDepthLeft = resolveMaxDataDepth(this.options.maxDataDepth);
+      report.startDataValidation(
+        resolveMaxErrors(this.options.maxErrors),
+        resolveMaxDataDepth(this.options.maxDataDepth)
+      );
       markRepeatedRecursiveNodes(_schema);
       validateJson(this, report, _schema, json);
       if (!callback) {
-        // Errors keep a reference to their report, so the stored results would live as long as the errors do.
-        // With a callback, `processAsyncTasks` releases them once the tasks have settled. A throw needs no release:
+        // With a callback, `processAsyncTasks` ends the run once the tasks have settled. A throw needs no release:
         // the report is not reachable from what is thrown.
-        report.run.resultMemo = undefined;
+        report.endRun();
       }
     }
 

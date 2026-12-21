@@ -205,11 +205,11 @@ describe('Report error limit', () => {
   it('passes the flag up only when errors are adopted', () => {
     const parent = new Report({});
     const discarded = makeSub(parent, 1);
-    discarded.errorsTruncated = true;
+    discarded.markTruncated();
     expect(parent.errorsTruncated).toBe(false);
 
     const adopted = makeSub(parent, 1);
-    adopted.errorsTruncated = true;
+    adopted.markTruncated();
     parent.addError('ANY_OF_MISSING', undefined, adopted);
     expect(parent.errorsTruncated).toBe(true);
   });

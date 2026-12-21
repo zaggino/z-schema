@@ -41,6 +41,21 @@ describe('markRepeatedRecursiveNodes', () => {
     expect(marked(root)).toBe(false);
   });
 
+  it('marks a node that two references inside its cycle reach without a combinator', () => {
+    const schema = {
+      $ref: '#/$defs/X',
+      $defs: {
+        X: { properties: { a: { $ref: '#/$defs/Y' }, b: { $ref: '#/$defs/Y' } } },
+        Y: { properties: { x: { $ref: '#/$defs/X' } } },
+      },
+    };
+    const root = compiled(schema);
+    markRepeatedRecursiveNodes(root);
+    const defs = root.$defs as Record<string, unknown>;
+    expect(marked(defs.Y)).toBe(true);
+    expect(marked(defs.X)).toBe(false);
+  });
+
   it('marks the same shape under draft-04 definitions', () => {
     const { Filter, Group, Negation, Term } = members((n) => `#/definitions/${n}`);
     const schema = {

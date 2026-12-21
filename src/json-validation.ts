@@ -860,7 +860,7 @@ export function validate(
   }
 
   // the report already has an error and nothing left can change its validity
-  const stopped = report.errors.length > 0 && (spent || ctx.options.breakOnFirstError);
+  const stopped = spent || (report.errors.length > 0 && ctx.options.breakOnFirstError);
 
   // Run unevaluated* validators after all others have cached their combinator results.
   // If this node's applicators queued async tasks, the check is deferred until they complete.

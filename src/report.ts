@@ -9,7 +9,7 @@ import { deferToTimer, drainTasks } from './async-tasks.js';
 import { Errors, getValidateError, toValidateError } from './errors.js';
 import { getId } from './json-schema.js';
 import { shallowClone } from './utils/clone.js';
-import { NO_DATA_DEPTH_LIMIT } from './utils/constants.js';
+import { ERROR_BUILD_FACTOR, NO_DATA_DEPTH_LIMIT } from './utils/constants.js';
 import { get } from './utils/json.js';
 import { jsonSymbol, schemaSymbol } from './utils/symbols.js';
 import { isAbsoluteUri } from './utils/uri.js';
@@ -37,7 +37,7 @@ export interface ValidationRun {
   /** The most error details the validation may build: `maxErrors` times `ERROR_BUILD_FACTOR`. */
   limit: number;
   /** Results of repeated recursive subschemas, by schema node and then by data object; created on first use. */
-  resultMemo?: Map<object, Map<object, ResultMemoEntry>>;
+  resultMemo: Map<object, Map<object, ResultMemoEntry>> | undefined;
   /**
    * Counts every point where a result can depend on the dynamic scope or recursive anchor stacks: resolving a
    * `$recursiveRef` or `$dynamicRef`, collecting annotations for `unevaluated*`, and reusing a result that depends on
@@ -50,9 +50,9 @@ export interface ValidationRun {
 const VALIDITY_FAILURE: SchemaErrorDetail = Object.freeze({
   message: 'JSON_OBJECT_VALIDATION_FAILED',
   code: 'JSON_OBJECT_VALIDATION_FAILED',
-  params: [],
+  params: Object.freeze([]) as unknown as ErrorParam[],
   path: '#/',
-  schemaPath: [],
+  schemaPath: Object.freeze([]) as unknown as Array<string | number>,
 });
 
 export interface SchemaErrorDetail {
@@ -377,17 +377,19 @@ export class Report {
    */
   errorCount = 0;
   /**
-   * `true` once a detail was left out because of `errorLimit`.
-   *
-   * @internal
-   */
-  errorsTruncated = false;
-  /**
    * How many times a detail was left out; a run that changed it may have hidden an error.
    *
    * @internal
    */
   truncations = 0;
+  /**
+   * `true` once a detail was left out because of `errorLimit` or the error-detail budget.
+   *
+   * @internal
+   */
+  get errorsTruncated(): boolean {
+    return this.truncations > 0;
+  }
   /**
    * State of the data validation this report belongs to, shared with all its sub-reports.
    *
@@ -427,22 +429,44 @@ export class Report {
   }
 
   /**
-   * Creates a sub-report whose errors are materialized lazily. Safe because the errors of such
-   * sub-reports are only observed through `.errors.length`, `hasError`, or as `inner` of a parent
-   * error. Deferral is disabled when a `customValidator` is set, since it may read `report.errors`.
+   * Creates a sub-report for a JSON-validation branch. Its errors are only observed through `.errors.length`,
+   * `hasError`, or as `inner` of a parent error, so it records them as `'deferred'` pending errors, or as
+   * `'validity'` placeholders once the parent is validity-only or the validation has built as many error details as
+   * it may. With a `customValidator` set it stays `'eager'`, since the hook may read `report.errors`.
    *
    * @internal
    */
   static createSubReport(parent: Report): Report {
     const report = new Report(parent);
-    const hasHook = typeof parent.options.customValidator === 'function';
-    // validity-only once the validation has built as many error details as it may
-    if (parent.detailMode === 'validity' || (!hasHook && parent.budgetUsed())) {
-      report.detailMode = 'validity';
-    } else if (!hasHook) {
-      report.detailMode = 'deferred';
+    if (typeof parent.options.customValidator === 'function') {
+      return report;
     }
+    report.detailMode = parent.detailMode === 'validity' || parent.budgetUsed() ? 'validity' : 'deferred';
     return report;
+  }
+
+  /**
+   * Starts the data validation once the schema phase is done: sets its limits and gives it a run of its own, so the
+   * details the schema phase built and the results it stored do not carry over.
+   *
+   * @param maxErrors - The resolved `maxErrors` option.
+   * @param maxDataDepth - The resolved `maxDataDepth` option.
+   * @internal
+   */
+  startDataValidation(maxErrors: number, maxDataDepth: number): void {
+    this.errorLimit = maxErrors;
+    this.dataDepthLeft = maxDataDepth;
+    this.run = { built: 0, limit: maxErrors * ERROR_BUILD_FACTOR, stackReads: 0, resultMemo: undefined };
+  }
+
+  /**
+   * Releases the results stored for reuse. Errors keep a reference to their report, so stored results would
+   * otherwise live as long as the errors do.
+   *
+   * @internal
+   */
+  endRun(): void {
+    this.run.resultMemo = undefined;
   }
 
   /**
@@ -484,7 +508,7 @@ export class Report {
       this.__$recursiveAnchorStack = [];
       this.__$dynamicScopeStack = [];
       this.__validationResultCache = new Map();
-      this.run = { built: 0, limit: Infinity, stackReads: 0 };
+      this.run = { built: 0, limit: Infinity, stackReads: 0, resultMemo: undefined };
     }
   }
 
@@ -580,7 +604,7 @@ export class Report {
     drainTasks(this, {
       topLevel: { timeout: timeout || 2000 },
       onComplete: () => {
-        this.run.resultMemo = undefined;
+        this.endRun();
         // Async tasks that settled after the first error can add more; breakOnFirstError promises one.
         if (this.options.breakOnFirstError && this.errors.length > 1) {
           this.errors.length = 1;
@@ -590,7 +614,7 @@ export class Report {
         callback(err, valid);
       },
       onAbort: (error) => {
-        this.run.resultMemo = undefined;
+        this.endRun();
         const err = toValidateError(error);
         deferToTimer(() => {
           callback(err, false);
@@ -700,7 +724,6 @@ export class Report {
    * @internal
    */
   markTruncated(): void {
-    this.errorsTruncated = true;
     this.truncations++;
   }
 
@@ -813,7 +836,7 @@ export class Report {
           }
           continue;
         }
-        if (sub.errorsTruncated) {
+        if (sub.truncations > 0) {
           this.markTruncated();
         }
         if (full) {

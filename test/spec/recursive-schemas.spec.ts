@@ -288,7 +288,7 @@ describe('recursive schemas with repeated subschemas', () => {
     });
   }
 
-  it('keeps the result when dropped branches have used up the error budget', () => {
+  it('keeps validity and the first detail once dropped branches have used up the error budget', () => {
     // every item matches the third branch after failing the first two, which builds details that are dropped
     const schema = {
       type: 'array',
@@ -328,12 +328,48 @@ describe('recursive schemas with repeated subschemas', () => {
     expect(result.err?.truncated).toBeUndefined();
   });
 
-  // Group and Negation both validate the filters of each level, so without reuse the calls one more level adds
-  // double with every level; reuse would make that step constant.
+  // With a custom validator nothing is reused: Group and Negation both validate the filters of each level, so the
+  // calls each extra level adds keep growing, where reuse would keep that step constant.
   it('calls a custom validator for every value under every branch', () => {
     const [d4, d5, d6] = [customValidatorCalls(4), customValidatorCalls(5), customValidatorCalls(6)];
 
     expect(d6 - d5).toBe(2 * (d5 - d4));
+  });
+
+  it('reuses the result for an object that two siblings share on the cached path', () => {
+    const counter = { reads: 0 };
+    const watch = (value: object): object =>
+      new Proxy(value, {
+        get(target, key, receiver) {
+          counter.reads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    const shared = () => {
+      let value = watch({ value: 'x' });
+      for (let i = 0; i < 6; i++) {
+        value = watch({ filters: [value] });
+      }
+      return value;
+    };
+    const readsOfShared = (siblings: number) => {
+      const validator = ZSchema.create({ safe: true });
+      const schema = childOnlySchema('allOf');
+      const build = (child: object) => {
+        const filters = [];
+        for (let i = 0; i < siblings; i++) {
+          filters.push({ filters: [child] });
+        }
+        return { filters };
+      };
+      expect(validator.validate(build(shared()), schema).valid).toBe(true);
+      const data = build(shared());
+      counter.reads = 0;
+      expect(validator.validate(data, schema).valid).toBe(true);
+      return counter.reads;
+    };
+
+    expect(readsOfShared(2)).toBeLessThan(2 * readsOfShared(1));
   });
 
   // A small maxErrors keeps the invalid runs short: the tests measure growth per level, not the default budget.

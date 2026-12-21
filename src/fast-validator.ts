@@ -179,13 +179,14 @@ function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }, node: obj
     if (typeof json !== 'object' || json === null) {
       return slot.fn(json);
     }
-    let byData = run.memo?.get(node);
-    const known = byData?.get(json);
+    const known = run.memo?.get(node)?.get(json);
     const { left } = run;
     if (known !== undefined && known.left === left) {
       return known.passed;
     }
     const passed = slot.fn(json);
+    // read after the call: the first call's own recursion may have created the map
+    let byData = run.memo?.get(node);
     if (byData === undefined) {
       byData = new Map();
       (run.memo ??= new Map()).set(node, byData);
@@ -283,7 +284,7 @@ export function buildFastValidator(schema: JsonSchemaInternal, ctx: ZSchemaBase)
     return undefined;
   }
   const limit = resolveMaxDataDepth(ctx.options.maxDataDepth);
-  const run: DataDepthRun = { left: limit, limit };
+  const run: DataDepthRun = { left: limit, limit, memo: undefined };
   const state: DriverState = {
     ctx,
     root: schema,
