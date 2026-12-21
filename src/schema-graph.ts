@@ -43,7 +43,7 @@ function collectGraph(root: JsonSchemaInternal): Graph {
   };
   const link = (from: number, child: unknown): void => {
     if (isObject(child)) {
-      const to = visit(child as JsonSchemaInternal);
+      const to = visit(child);
       edges[from].push(to);
     }
   };
@@ -65,10 +65,9 @@ function collectGraph(root: JsonSchemaInternal): Graph {
       }
       if (position === AT_MAP) {
         if (isObject(value)) {
-          const map = value as Record<string, unknown>;
-          const names = Object.keys(map);
+          const names = Object.keys(value);
           for (let j = 0; j < names.length; j++) {
-            link(from, map[names[j]]);
+            link(from, value[names[j]]);
           }
         }
       } else if (Array.isArray(value)) {

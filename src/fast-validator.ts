@@ -191,6 +191,8 @@ function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }, node: obj
       byData = new Map();
       (run.memo ??= new Map()).set(node, byData);
     }
+    // replaces an entry stored at another remaining depth (the interpreter keeps the first one); a lookup compares
+    // the depth, so either is correct
     byData.set(json, { left, passed });
     return passed;
   };

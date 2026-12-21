@@ -9,15 +9,15 @@ import type { ZSchemaBase } from '../z-schema-base.js';
  * @internal
  */
 export interface ResultMemoEntry {
-  depthLeft: number;
-  unevaluated: boolean;
+  readonly depthLeft: number;
+  readonly unevaluated: boolean;
   /** The meta-schema of the root schema, which decides the vocabularies of nodes that declare none. */
-  rootMeta: unknown;
+  readonly rootMeta: unknown;
   /** Whether the run read the stacks below; when it did not, the result holds under any stacks. */
-  stackDependent: boolean;
-  dynamicScope: readonly JsonSchemaInternal[];
-  recursiveAnchors: readonly JsonSchemaInternal[];
-  valid: boolean;
+  readonly stackDependent: boolean;
+  readonly dynamicScope: readonly JsonSchemaInternal[];
+  readonly recursiveAnchors: readonly JsonSchemaInternal[];
+  readonly valid: boolean;
 }
 
 /**
