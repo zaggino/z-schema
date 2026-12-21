@@ -17,6 +17,13 @@ import { isObject } from './utils/what-is.js';
 import { resolveMaxDataDepth } from './z-schema-options.js';
 
 /**
+ * How a report records errors (see `Report.detailMode`).
+ *
+ * @internal
+ */
+export type DetailMode = 'eager' | 'deferred' | 'validity';
+
+/**
  * State of one data validation, shared by its root report and every sub-report.
  *
  * @internal
@@ -349,12 +356,13 @@ export class Report {
   options: ZSchemaOptions;
   validateOptions: ValidateOptions = {};
   /**
-   * When set, `addCustomError` records a cheap {@link PendingError} instead of building the full
-   * detail. Only ever set on JSON-validation sub-reports via {@link Report.createSubReport}.
+   * How `addCustomError` records an error: `'eager'` builds the full detail, `'deferred'` records a cheap
+   * {@link PendingError}, and `'validity'` records one shared placeholder whose details are never adopted. Only
+   * JSON-validation sub-reports leave `'eager'`, through {@link Report.createSubReport}.
    *
    * @internal
    */
-  deferErrors = false;
+  detailMode: DetailMode = 'eager';
   /**
    * The most details this report may hold, counted through `inner`. `Infinity` means no limit.
    *
@@ -375,18 +383,17 @@ export class Report {
    */
   errorsTruncated = false;
   /**
+   * How many times a detail was left out; a run that changed it may have hidden an error.
+   *
+   * @internal
+   */
+  truncations = 0;
+  /**
    * State of the data validation this report belongs to, shared with all its sub-reports.
    *
    * @internal
    */
   run: ValidationRun;
-  /**
-   * A sub-report whose details are never adopted; it only decides validity. Created once the validation has
-   * built as many error details as it may.
-   *
-   * @internal
-   */
-  validityOnly = false;
   /**
    * Levels of data nesting validation may still descend.
    *
@@ -429,8 +436,12 @@ export class Report {
   static createSubReport(parent: Report): Report {
     const report = new Report(parent);
     const hasHook = typeof parent.options.customValidator === 'function';
-    report.deferErrors = !hasHook;
-    report.validityOnly = parent.validityOnly || (!hasHook && parent.budgetUsed());
+    // validity-only once the validation has built as many error details as it may
+    if (parent.detailMode === 'validity' || (!hasHook && parent.budgetUsed())) {
+      report.detailMode = 'validity';
+    } else if (!hasHook) {
+      report.detailMode = 'deferred';
+    }
     return report;
   }
 
@@ -683,6 +694,16 @@ export class Report {
     return this.errors.length > 0 && this.budgetUsed();
   }
 
+  /**
+   * Records that a detail was left out.
+   *
+   * @internal
+   */
+  markTruncated(): void {
+    this.errorsTruncated = true;
+    this.truncations++;
+  }
+
   private budgetUsed(): boolean {
     return this.run.built >= this.run.limit;
   }
@@ -693,12 +714,12 @@ export class Report {
    */
   private admitDetail(): boolean {
     this.run.built++;
-    if (this.validityOnly) {
+    if (this.detailMode === 'validity') {
       this.addValidityFailure();
       return false;
     }
     if (this.isFull()) {
-      this.errorsTruncated = true;
+      this.markTruncated();
       return false;
     }
     return true;
@@ -786,14 +807,14 @@ export class Report {
       let full = false;
       for (let si = 0; si < subReports.length; si++) {
         const sub = subReports[si];
-        if (sub.validityOnly) {
+        if (sub.detailMode === 'validity') {
           if (sub.errors.length > 0) {
-            this.errorsTruncated = true;
+            this.markTruncated();
           }
           continue;
         }
         if (sub.errorsTruncated) {
-          this.errorsTruncated = true;
+          this.markTruncated();
         }
         if (full) {
           continue;
@@ -811,7 +832,7 @@ export class Report {
           const entry = errs[ei];
           const entrySize = sizeOf(entry);
           if (entrySize > room) {
-            this.errorsTruncated = true;
+            this.markTruncated();
             full = true;
             break;
           }
@@ -836,7 +857,7 @@ export class Report {
     );
 
     if (safeParams) {
-      this.errors.push(this.deferErrors ? pending : pending.materialize());
+      this.errors.push(this.detailMode === 'deferred' ? pending : pending.materialize());
       this.errorCount += size;
       return;
     }

@@ -112,6 +112,25 @@ const nestChildren = (depth: number, leaf: unknown, extra: Record<string, unknow
 
 const nestKinds = (depth: number, value: unknown): unknown => nestChildren(depth, { value, kind: 'k' }, { kind: 'k' });
 
+// Format calls on `kind` for data whose `c` is checked in the root report after its sibling properties.
+const kindCallsAfterSiblings = (data: unknown) => {
+  let calls = 0;
+  const validator = ZSchema.create({
+    safe: true,
+    maxErrors: 2,
+    customFormats: {
+      count: () => {
+        calls++;
+        return true;
+      },
+    },
+  });
+  const { $defs } = childOnlySchema('allOf', { type: 'string', format: 'count' });
+  const properties = { a: STRING_KIND, b: STRING_KIND, d: STRING_KIND, c: { $ref: '#/$defs/Filter' } };
+  validator.validate(data, { $defs, properties });
+  return calls;
+};
+
 const META_URI = 'http://localhost:1234/recursive-schemas-meta.json';
 
 const KEYWORDS = ['anyOf', 'oneOf'] as const;
@@ -287,6 +306,26 @@ describe('recursive schemas with repeated subschemas', () => {
     expect(result.err?.truncated).toBe(true);
 
     expect(ZSchema.create({ safe: true, maxErrors: Infinity }).validate(numbers, schema).valid).toBe(true);
+  });
+
+  it('reuses a result in a report that has already left out a detail', () => {
+    // with maxErrors 2, the third invalid property leaves out a detail before `c` is checked in the same report
+    const invalid = { a: 1, b: 2, d: 3, c: nestKinds(8, 'x') };
+    const valid = { a: 'x', b: 'y', d: 'z', c: nestKinds(8, 'x') };
+
+    expect(kindCallsAfterSiblings(invalid)).toBe(kindCallsAfterSiblings(valid));
+  });
+
+  it('counts only data details against the error budget', () => {
+    // checking the schema against its meta-schema builds details of its own on a first validation
+    const schema = {
+      $defs: filterSchema('anyOf').$defs,
+      properties: { a: { type: 'string' }, c: { $ref: '#/$defs/Filter' } },
+    };
+    const result = ZSchema.create({ safe: true, maxErrors: 1 }).validate({ a: 1, c: validTerm }, schema);
+
+    expect(result.err?.details).toHaveLength(1);
+    expect(result.err?.truncated).toBeUndefined();
   });
 
   // Group and Negation both validate the filters of each level, so without reuse the calls one more level adds

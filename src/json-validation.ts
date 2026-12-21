@@ -602,7 +602,7 @@ function runCustomValidator(
   hook: NonNullable<ZSchemaOptions['customValidator']>
 ): void {
   // customValidator may have been installed mid-validation, after this report started deferring
-  if (report.deferErrors) {
+  if (report.detailMode !== 'eager') {
     report.materializeErrors();
   }
   hook.call(ctx, report, schema, json);
@@ -670,7 +670,7 @@ export function validate(
   // The report already has an error and the validation has built as many error details as it may (see
   // `Report.isSpent`): nothing found from here on changes the result.
   if (report.isSpent()) {
-    report.errorsTruncated = true;
+    report.markTruncated();
     return false;
   }
 
@@ -853,7 +853,7 @@ export function validate(
       break;
     }
     if (i < loopEnd - 1 && report.isSpent()) {
-      report.errorsTruncated = true;
+      report.markTruncated();
       spent = true;
       break;
     }

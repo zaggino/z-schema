@@ -102,7 +102,7 @@ const addPlain = (report: Report, count: number) => {
 const makeSub = (parent: Report, count: number, deferred = false) => {
   const sub = new Report(parent);
   sub.errorLimit = Infinity;
-  sub.deferErrors = deferred;
+  sub.detailMode = deferred ? 'deferred' : 'eager';
   addPlain(sub, count);
   return sub;
 };
@@ -126,14 +126,14 @@ describe('Report error limit', () => {
 
   it.each([false, true])('stops at the limit (deferred: %j)', (deferred) => {
     const limited = new Report({});
-    limited.deferErrors = deferred;
+    limited.detailMode = deferred ? 'deferred' : 'eager';
     limited.errorLimit = 3;
     addPlain(limited, 5);
     expect(limited.errors).toHaveLength(3);
     expect(limited.errorsTruncated).toBe(true);
 
     const roomy = new Report({});
-    roomy.deferErrors = deferred;
+    roomy.detailMode = deferred ? 'deferred' : 'eager';
     roomy.errorLimit = 5;
     addPlain(roomy, 5);
     expect(roomy.errors).toHaveLength(5);

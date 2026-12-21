@@ -33,6 +33,7 @@ export interface RunStart {
   unevaluated: boolean;
   rootMeta: unknown;
   stackReads: number;
+  truncations: number;
 }
 
 const EMPTY_STACK: readonly JsonSchemaInternal[] = [];
@@ -78,7 +79,7 @@ export function findReusable(report: Report, schema: JsonSchemaInternal, json: o
   const entry = report.run.resultMemo?.get(schema)?.get(json);
   if (
     entry === undefined ||
-    (!entry.valid && !report.validityOnly) ||
+    (!entry.valid && report.detailMode !== 'validity') ||
     entry.depthLeft !== report.dataDepthLeft ||
     entry.unevaluated !== (report.__$unevaluatedInstance === json) ||
     entry.rootMeta !== rootMetaOf(report, schema)
@@ -105,20 +106,21 @@ export function captureStart(report: Report, schema: JsonSchemaInternal, json: o
     unevaluated: report.__$unevaluatedInstance === json,
     rootMeta: rootMetaOf(report, schema),
     stackReads: report.run.stackReads,
+    truncations: report.truncations,
   };
 }
 
 /**
  * Stores the result of a run that began at `start`. Valid results are always stored. Invalid ones are stored only
  * in a validity-only report, because a report that keeps details needs them rebuilt. Nothing is stored when the run
- * queued async tasks, when the report was truncated (it can hide errors), or when an entry exists for the object.
+ * queued async tasks, when the report was truncated during the run (it can hide errors), or when an entry exists for the object.
  */
 export function storeResult(report: Report, schema: JsonSchemaInternal, json: object, start: RunStart): void {
   if (report.asyncTasks.length !== start.asyncTasks || deferredTaskCount(report) !== start.deferredTasks) {
     return;
   }
-  const valid = report.errors.length === start.errors && !report.errorsTruncated;
-  const storable = valid || (report.validityOnly && report.errors.length > start.errors);
+  const valid = report.errors.length === start.errors && report.truncations === start.truncations;
+  const storable = valid || (report.detailMode === 'validity' && report.errors.length > start.errors);
   if (!storable) {
     return;
   }
