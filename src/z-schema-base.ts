@@ -17,6 +17,7 @@ import { validate as validateJson } from './json-validation.js';
 import { Report } from './report.js';
 import { prepareRemoteSchema, SchemaCache } from './schema-cache.js';
 import { SchemaCompiler } from './schema-compiler.js';
+import { markRepeatedRecursiveNodes } from './schema-graph.js';
 import { SchemaValidator } from './schema-validator.js';
 import { deepClone } from './utils/clone.js';
 import { sortedKeys } from './utils/json.js';
@@ -230,9 +231,17 @@ export class ZSchemaBase {
       // The option is read again on every call because options can be changed on a live validator, and an
       // unresolved value (`undefined`, `NaN`) would mean no limit. The root report holds no errors at this
       // point (data validation runs only when the schema phase found none), which is what `errorCount` relies on.
-      report.errorLimit = resolveMaxErrors(this.options.maxErrors);
-      report.dataDepthLeft = resolveMaxDataDepth(this.options.maxDataDepth);
+      report.startDataValidation(
+        resolveMaxErrors(this.options.maxErrors),
+        resolveMaxDataDepth(this.options.maxDataDepth)
+      );
+      markRepeatedRecursiveNodes(_schema);
       validateJson(this, report, _schema, json);
+      if (!callback) {
+        // With a callback, `processAsyncTasks` ends the run once the tasks have settled. A throw needs no release:
+        // the report is not reachable from what is thrown.
+        report.endRun();
+      }
     }
 
     if (callback) {
@@ -365,7 +374,9 @@ export class ZSchemaBase {
     // nested in another call of the same validator (a custom format function that validates against the same schema).
     const { depth } = fast;
     const saved = depth.left;
+    const savedMemo = depth.memo;
     depth.left = depth.limit;
+    depth.memo = undefined;
     try {
       return fast.check(json);
     } catch (error) {
@@ -376,6 +387,7 @@ export class ZSchemaBase {
       return false;
     } finally {
       depth.left = saved;
+      depth.memo = savedMemo;
     }
   }
 

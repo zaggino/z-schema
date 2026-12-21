@@ -309,7 +309,9 @@ function collectEvaluated(
   }
 
   // $recursiveRef
-  const recursiveTarget = resolveRecursiveRef(currentSchema, report.__$recursiveAnchorStack);
+  const recursiveTarget = currentSchema.__$recursiveRefResolved
+    ? resolveRecursiveRef(currentSchema, report.readRecursiveAnchors())
+    : undefined;
   if (
     recursiveTarget &&
     recursiveTarget !== currentSchema &&
@@ -319,7 +321,9 @@ function collectEvaluated(
   }
 
   // $dynamicRef
-  const dynamicTarget = resolveDynamicRef(currentSchema, report.__$dynamicScopeStack);
+  const dynamicTarget = currentSchema.__$dynamicRefResolved
+    ? resolveDynamicRef(currentSchema, report.readDynamicScope())
+    : undefined;
   if (
     dynamicTarget &&
     dynamicTarget !== currentSchema &&

@@ -298,8 +298,8 @@ describe('deferred sub-report errors: customValidator exemption', () => {
 
   it('does not defer when a customValidator is set', () => {
     const parent = new Report({ customValidator: () => {} });
-    expect(Report.createSubReport(parent).deferErrors).toBe(false);
-    expect(Report.createSubReport(new Report({})).deferErrors).toBe(true);
+    expect(Report.createSubReport(parent).detailMode).toBe('eager');
+    expect(Report.createSubReport(new Report({})).detailMode).toBe('deferred');
   });
 });
 
@@ -428,7 +428,7 @@ describe('deferred sub-report errors: message construction exceptions (C3)', () 
     const circular: Record<string, unknown> = {};
     circular.self = circular;
     const report = new Report({});
-    report.deferErrors = true;
+    report.detailMode = 'deferred';
     expect(() => {
       report.addCustomError('ENUM_MISMATCH', 'x {0}', [circular as never]);
     }).toThrow(TypeError);
@@ -440,7 +440,7 @@ const errorLimitRun = (defer: boolean) => {
   const parent = new Report({});
   const sub = new Report(parent);
   sub.errorLimit = 2;
-  sub.deferErrors = defer;
+  sub.detailMode = defer ? 'deferred' : 'eager';
   for (let i = 0; i < 5; i++) {
     sub.path = [i];
     sub.addError('INVALID_TYPE', ['string', 'number']);

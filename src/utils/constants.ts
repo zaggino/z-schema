@@ -18,6 +18,13 @@ export const NO_DATA_DEPTH_LIMIT = 2 ** 30 - 1;
 export const DEFAULT_MAX_ERRORS = 1000;
 
 /**
+ * How many error details one data validation may build for each detail it may report (`maxErrors`). Details are
+ * also built for combinator branches that are dropped later, so the number built is not bounded by the number
+ * reported. Past this, a report that already has an error is not validated further.
+ */
+export const ERROR_BUILD_FACTOR = 10;
+
+/**
  * Maximum allowed value for {@link ZSchemaOptions.asyncTimeout} in milliseconds.
  * Values exceeding this limit are clamped during option normalization to
  * prevent resource exhaustion (CWE-400).

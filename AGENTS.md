@@ -37,6 +37,7 @@ src/                  # Library source (TypeScript, ESM)
   schema-validator.ts # Schema-level validation
   json-validation.ts  # JSON validation orchestration (validate, recurse*)
   schema-cache.ts     # Schema caching by URI/id
+  schema-graph.ts     # Marks repeated recursive subschemas (cycle members with several incoming edges) where validation reuses results
   compiled-schema-cache.ts # Per-instance cache of compiled object schemas (keyed by JSON.stringify)
   fast-validator.ts   # Boolean-only closure validator tried before the interpreter on compiled-cache hits; keyword table and driver (keyword compilers live in validation/*.ts)
   errors.ts           # Error codes (Errors enum) and ValidateError class
@@ -58,6 +59,7 @@ src/                  # Library source (TypeScript, ESM)
     combinators.ts    # allOf, anyOf, oneOf, not, if/then/else validators
     unevaluated.ts    # unevaluatedItems/unevaluatedProperties validators and evaluated-annotation collection (collectEvaluated)
     ref.ts            # $dynamicRef/$recursiveRef resolution helpers, legacy $ref chain walker (walkLegacyRef)
+    result-reuse.ts   # Reuse of results for repeated recursive subschemas: memo entry, lookup and store helpers
   utils/              # Pure utility functions
     array.ts          # Array helpers: isUniqueArray (pairwise loop and per-item keys), difference
     clone.ts          # Deep/shallow clone

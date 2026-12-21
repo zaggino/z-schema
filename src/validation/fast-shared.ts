@@ -24,6 +24,12 @@ export type Check = FastValidator;
 export const ALWAYS_TRUE: FastValidator = () => true;
 export const ALWAYS_FALSE: FastValidator = () => false;
 
+/** The result of a repeated subschema for one data object, valid for the remaining data depth `left`. */
+export interface MemoizedResult {
+  left: number;
+  passed: boolean;
+}
+
 /**
  * Run state of the `maxDataDepth` limit, shared by every closure of one build. `left` is the number of data levels
  * the running validation may still descend. The caller of the built validator sets it to `limit` before a call and
@@ -33,6 +39,11 @@ export const ALWAYS_FALSE: FastValidator = () => false;
 export interface DataDepthRun {
   left: number;
   readonly limit: number;
+  /**
+   * Results of repeated recursive subschemas for the running validation, by schema node and then by data object.
+   * `_fastAccepts` sets it aside for each call and restores it afterwards, so the data is released when the call ends.
+   */
+  memo: Map<object, Map<object, MemoizedResult>> | undefined;
 }
 
 /** What `buildFastValidator` returns: the check and the run state its closures share. */

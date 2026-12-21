@@ -1,6 +1,7 @@
 import type { AsyncTask, TaskProcessFn, TaskResult } from './async-tasks.js';
 import type { ErrorCode, ErrorParam } from './errors.js';
 import type { JsonSchema, JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
+import type { ResultMemoEntry } from './validation/result-reuse.js';
 import type { ValidateCallback, ValidateOptions } from './z-schema-base.js';
 import type { ZSchemaOptions } from './z-schema-options.js';
 
@@ -8,12 +9,51 @@ import { deferToTimer, drainTasks } from './async-tasks.js';
 import { Errors, getValidateError, toValidateError } from './errors.js';
 import { getId } from './json-schema.js';
 import { shallowClone } from './utils/clone.js';
-import { NO_DATA_DEPTH_LIMIT } from './utils/constants.js';
+import { ERROR_BUILD_FACTOR, NO_DATA_DEPTH_LIMIT } from './utils/constants.js';
 import { get } from './utils/json.js';
 import { jsonSymbol, schemaSymbol } from './utils/symbols.js';
 import { isAbsoluteUri } from './utils/uri.js';
 import { isObject } from './utils/what-is.js';
 import { resolveMaxDataDepth } from './z-schema-options.js';
+
+/**
+ * How a report records errors (see `Report.detailMode`).
+ *
+ * @internal
+ */
+export type DetailMode = 'eager' | 'deferred' | 'validity';
+
+/**
+ * State of one data validation, shared by its root report and every sub-report.
+ *
+ * @internal
+ */
+export interface ValidationRun {
+  /**
+   * Error details built so far, or left out for lack of room, in all reports of the validation (those of
+   * combinator branches that are later dropped included).
+   */
+  built: number;
+  /** The most error details the validation may build: `maxErrors` times `ERROR_BUILD_FACTOR`. */
+  limit: number;
+  /** Results of repeated recursive subschemas, by schema node and then by data object; created on first use. */
+  resultMemo: Map<object, Map<object, ResultMemoEntry>> | undefined;
+  /**
+   * Counts every point where a result can depend on the dynamic scope or recursive anchor stacks: resolving a
+   * `$recursiveRef` or `$dynamicRef`, collecting annotations for `unevaluated*`, and reusing a result that depends on
+   * them. A run during which it did not change gives the same result under any stacks.
+   */
+  stackReads: number;
+}
+
+/** Stands in for every detail a validity-only report records. */
+const VALIDITY_FAILURE: SchemaErrorDetail = Object.freeze({
+  message: 'JSON_OBJECT_VALIDATION_FAILED',
+  code: 'JSON_OBJECT_VALIDATION_FAILED',
+  params: Object.freeze([]) as unknown as ErrorParam[],
+  path: '#/',
+  schemaPath: Object.freeze([]) as unknown as Array<string | number>,
+});
 
 export interface SchemaErrorDetail {
   /**
@@ -316,12 +356,13 @@ export class Report {
   options: ZSchemaOptions;
   validateOptions: ValidateOptions = {};
   /**
-   * When set, `addCustomError` records a cheap {@link PendingError} instead of building the full
-   * detail. Only ever set on JSON-validation sub-reports via {@link Report.createSubReport}.
+   * How `addCustomError` records an error: `'eager'` builds the full detail, `'deferred'` records a cheap
+   * {@link PendingError}, and `'validity'` records one shared placeholder whose details are never adopted. Only
+   * JSON-validation sub-reports leave `'eager'`, through {@link Report.createSubReport}.
    *
    * @internal
    */
-  deferErrors = false;
+  detailMode: DetailMode = 'eager';
   /**
    * The most details this report may hold, counted through `inner`. `Infinity` means no limit.
    *
@@ -336,11 +377,25 @@ export class Report {
    */
   errorCount = 0;
   /**
-   * `true` once a detail was left out because of `errorLimit`.
+   * How many times a detail was left out; a run that changed it may have hidden an error.
    *
    * @internal
    */
-  errorsTruncated = false;
+  truncations = 0;
+  /**
+   * `true` once a detail was left out because of `errorLimit` or the error-detail budget.
+   *
+   * @internal
+   */
+  get errorsTruncated(): boolean {
+    return this.truncations > 0;
+  }
+  /**
+   * State of the data validation this report belongs to, shared with all its sub-reports.
+   *
+   * @internal
+   */
+  run: ValidationRun;
   /**
    * Levels of data nesting validation may still descend.
    *
@@ -374,16 +429,44 @@ export class Report {
   }
 
   /**
-   * Creates a sub-report whose errors are materialized lazily. Safe because the errors of such
-   * sub-reports are only observed through `.errors.length`, `hasError`, or as `inner` of a parent
-   * error. Deferral is disabled when a `customValidator` is set, since it may read `report.errors`.
+   * Creates a sub-report for a JSON-validation branch. Its errors are only observed through `.errors.length`,
+   * `hasError`, or as `inner` of a parent error, so it records them as `'deferred'` pending errors, or as
+   * `'validity'` placeholders once the parent is validity-only or the validation has built as many error details as
+   * it may. With a `customValidator` set it stays `'eager'`, since the hook may read `report.errors`.
    *
    * @internal
    */
   static createSubReport(parent: Report): Report {
     const report = new Report(parent);
-    report.deferErrors = typeof parent.options.customValidator !== 'function';
+    if (typeof parent.options.customValidator === 'function') {
+      return report;
+    }
+    report.detailMode = parent.detailMode === 'validity' || parent.budgetUsed() ? 'validity' : 'deferred';
     return report;
+  }
+
+  /**
+   * Starts the data validation once the schema phase is done: sets its limits and gives it a run of its own, so the
+   * details the schema phase built and the results it stored do not carry over.
+   *
+   * @param maxErrors - The resolved `maxErrors` option.
+   * @param maxDataDepth - The resolved `maxDataDepth` option.
+   * @internal
+   */
+  startDataValidation(maxErrors: number, maxDataDepth: number): void {
+    this.errorLimit = maxErrors;
+    this.dataDepthLeft = maxDataDepth;
+    this.run = { built: 0, limit: maxErrors * ERROR_BUILD_FACTOR, stackReads: 0, resultMemo: undefined };
+  }
+
+  /**
+   * Releases the results stored for reuse. Errors keep a reference to their report, so stored results would
+   * otherwise live as long as the errors do.
+   *
+   * @internal
+   */
+  endRun(): void {
+    this.run.resultMemo = undefined;
   }
 
   /**
@@ -413,6 +496,7 @@ export class Report {
       // an entry it builds can fit when it is adopted; adoption checks the room again, because the parent may
       // have recorded more errors by then.
       this.errorLimit = parentOrOptions.errorLimit - parentOrOptions.errorCount - 1;
+      this.run = parentOrOptions.run;
       this.dataDepthLeft = parentOrOptions.dataDepthLeft;
       this.__$recursiveAnchorStack = parentOrOptions.__$recursiveAnchorStack.slice();
       this.__$dynamicScopeStack = parentOrOptions.__$dynamicScopeStack.slice();
@@ -424,6 +508,7 @@ export class Report {
       this.__$recursiveAnchorStack = [];
       this.__$dynamicScopeStack = [];
       this.__validationResultCache = new Map();
+      this.run = { built: 0, limit: Infinity, stackReads: 0, resultMemo: undefined };
     }
   }
 
@@ -519,6 +604,7 @@ export class Report {
     drainTasks(this, {
       topLevel: { timeout: timeout || 2000 },
       onComplete: () => {
+        this.endRun();
         // Async tasks that settled after the first error can add more; breakOnFirstError promises one.
         if (this.options.breakOnFirstError && this.errors.length > 1) {
           this.errors.length = 1;
@@ -528,6 +614,7 @@ export class Report {
         callback(err, valid);
       },
       onAbort: (error) => {
+        this.endRun();
         const err = toValidateError(error);
         deferToTimer(() => {
           callback(err, false);
@@ -620,6 +707,80 @@ export class Report {
     return this.errors.length > 0 && this.errorCount >= this.errorLimit;
   }
 
+  /**
+   * Whether validation into this report stops: it already has an error, so it is not valid whatever else is
+   * found, and the validation has built as many error details as it may. Details are also built for combinator
+   * branches that are dropped later, so this is what ties the work of collecting them to `maxErrors`.
+   *
+   * @internal
+   */
+  isSpent(): boolean {
+    return this.errors.length > 0 && this.budgetUsed();
+  }
+
+  /**
+   * Records that a detail was left out.
+   *
+   * @internal
+   */
+  markTruncated(): void {
+    this.truncations++;
+  }
+
+  private budgetUsed(): boolean {
+    return this.run.built >= this.run.limit;
+  }
+
+  /**
+   * Counts a detail that is about to be built and tells whether to keep it. A validity-only report records a
+   * placeholder instead, and a full report drops it.
+   */
+  private admitDetail(): boolean {
+    this.run.built++;
+    if (this.detailMode === 'validity') {
+      this.addValidityFailure();
+      return false;
+    }
+    if (this.isFull()) {
+      this.markTruncated();
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Records one error in a validity-only report, either a reused invalid result or an error found while validating.
+   * Validity-only details are never adopted, so the shared object is never shown or changed.
+   *
+   * @internal
+   */
+  addValidityFailure(): void {
+    this.errors.push(VALIDITY_FAILURE);
+    this.errorCount++;
+  }
+
+  /**
+   * The dynamic scope stack, for resolving a `$dynamicRef` or collecting annotations. Counts the read, so a stored
+   * result knows it depends on the stack.
+   *
+   * @internal
+   */
+  readDynamicScope(): JsonSchemaInternal[] {
+    this.run.stackReads++;
+    return this.__$dynamicScopeStack;
+  }
+
+  /**
+   * The recursive anchor stack, for resolving a `$recursiveRef` or collecting annotations. Counts the read, so a
+   * stored result knows it depends on the stack.
+   *
+   * @internal
+   */
+  readRecursiveAnchors(): JsonSchemaInternal[] {
+    this.run.stackReads++;
+    return this.__$recursiveAnchorStack;
+  }
+
   addCustomError(
     errorCode: ErrorCode,
     errorMessage: string,
@@ -640,12 +801,14 @@ export class Report {
     const safeParams = areParamsSafe(params);
     const excluded =
       Array.isArray(this.validateOptions.excludeErrors) && this.validateOptions.excludeErrors.includes(errorCode);
-    if (safeParams && excluded) {
-      return;
-    }
-    if (safeParams && this.isFull()) {
-      this.errorsTruncated = true;
-      return;
+    if (safeParams) {
+      if (excluded) {
+        return;
+      }
+      // a detail the limit leaves out still counts as work: a full report must not keep the budget from running out
+      if (!this.admitDetail()) {
+        return;
+      }
     }
 
     // snapshot: path arrays keep mutating as traversal continues
@@ -667,8 +830,14 @@ export class Report {
       let full = false;
       for (let si = 0; si < subReports.length; si++) {
         const sub = subReports[si];
-        if (sub.errorsTruncated) {
-          this.errorsTruncated = true;
+        if (sub.detailMode === 'validity') {
+          if (sub.errors.length > 0) {
+            this.markTruncated();
+          }
+          continue;
+        }
+        if (sub.truncations > 0) {
+          this.markTruncated();
         }
         if (full) {
           continue;
@@ -686,7 +855,7 @@ export class Report {
           const entry = errs[ei];
           const entrySize = sizeOf(entry);
           if (entrySize > room) {
-            this.errorsTruncated = true;
+            this.markTruncated();
             full = true;
             break;
           }
@@ -711,18 +880,14 @@ export class Report {
     );
 
     if (safeParams) {
-      this.errors.push(this.deferErrors ? pending : pending.materialize());
+      this.errors.push(this.detailMode === 'deferred' ? pending : pending.materialize());
       this.errorCount += size;
       return;
     }
 
     // unsafe params: build first (throws exactly when the eager path did), then apply excludeErrors
     const detail = pending.materialize();
-    if (excluded) {
-      return;
-    }
-    if (this.isFull()) {
-      this.errorsTruncated = true;
+    if (excluded || !this.admitDetail()) {
       return;
     }
     this.errors.push(detail);

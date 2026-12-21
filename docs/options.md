@@ -487,10 +487,11 @@ Register custom format validators at creation time. Each key is a format name an
 
 The formats apply to the created instance only. The object is copied at creation: later changes to it have no effect, and `registerFormat()` / `unregisterFormat()` on the instance do not modify it.
 
-A format function may change the value it is given (an object or array; a string or number cannot be changed in place), within two rules that apply to every custom format, registered globally or on an instance:
+A format function may change the value it is given (an object or array; a string or number cannot be changed in place), within three rules that apply to every custom format, registered globally or on an instance:
 
 - **A change must be safe to repeat.** The function can be called more than once for the same value: on a cached schema it runs on the fast path and again when the data turns out to be invalid. Trimming a string property is fine, since a second trim changes nothing; appending a character to it is not, since a second call appends it twice.
 - **No other keyword may depend on the change.** The function can be called before or after the other keywords of the same schema, or not at all: on the fast path the size limits are checked first, and with [`sizeLimitsFirst`](#sizelimitsfirst) a value over a size limit skips `format`. Adding or removing properties of an object or items of an array that `maxProperties`, `properties`, `required`, `maxItems`, `items` or similar keywords look at breaks this rule, and can make the result depend on that order.
+- **The same value must give the same result.** A validation may reuse an earlier result for the same object or array instead of calling the function again, so a function that returns different answers for one value, or whose answer depends on when it is called, can have its later answers ignored.
 
 See also [prefilling values with a format](features.md#prefill-default-values-to-object-using-format).
 
@@ -598,6 +599,8 @@ Maximum number of error details one `validate()` call reports, counting every de
 The result's validity never depends on this option. The reported details are the first ones an unlimited run would report: `details` is a prefix of the unlimited list and each `inner` list is a prefix of the unlimited one (a detail can be kept while its `inner` list is cut short or empty). `err.truncated` is `true` when the limit left out at least one detail while the data was validated; otherwise the property is absent. In async mode with `breakOnFirstError`, the result is cut to its first error after validation, so `truncated` can be `true` on a result with a single, complete detail.
 
 `Infinity` turns the limit off. Values below `1` become `1`, fractions are rounded down, and non-numbers fall back to the default. The limit applies to data validation; schema validation (`validateSchema`, `compile`) reports all schema errors. It is independent of `breakOnFirstError`, and `includeErrors` / `excludeErrors` filter before details are counted.
+
+Details are also built for branches of `anyOf` and `oneOf` that are dropped later, so a validation builds more details than it reports. Once it has built (or left out for lack of room) ten times `maxErrors` details, a value that already has an error is not checked further, and combinator branches checked after that only decide validity and add no details. `err.truncated` is then `true`, fewer than `maxErrors` details can be reported, and `inner` lists can be cut short or empty. Data nested deeper than `maxDataDepth` can then be reported with these details instead of `MAX_DATA_DEPTH_EXCEEDED`. Validity never changes. `Infinity` turns this off as well.
 
 Default: `1000`
 
