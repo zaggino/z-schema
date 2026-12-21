@@ -14,7 +14,7 @@ Line coverage status: **high**
 | src/json-schema-versions.ts    |    100% |        100% |       100% |     100% |
 | src/json-schema.ts             |     99% |         99% |       100% |      99% |
 | src/json-validation.ts         |     96% |         96% |        86% |      94% |
-| src/report.ts                  |     91% |         91% |        77% |      88% |
+| src/report.ts                  |     91% |         91% |        78% |      88% |
 | src/schema-cache.ts            |     96% |         96% |       100% |      93% |
 | src/schema-compiler.ts         |     95% |         95% |       100% |      92% |
 | src/schema-graph.ts            |    100% |        100% |       100% |      98% |
