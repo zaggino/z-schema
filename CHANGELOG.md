@@ -1,5 +1,12 @@
 # Changelog
 
+## [12.9.2](https://github.com/zaggino/z-schema/compare/v12.9.1...v12.9.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* align idn-email, multipleOf and relative-json-pointer with the JSON Schema test suite ([#603](https://github.com/zaggino/z-schema/issues/603)) ([d536ccf](https://github.com/zaggino/z-schema/commit/d536ccfe158d9bff0767b369890707c82b3e1916))
+
 ## [12.9.1](https://github.com/zaggino/z-schema/compare/v12.9.0...v12.9.1) (2026-12-21)
 
 
