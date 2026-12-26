@@ -13,7 +13,7 @@ Line coverage status: **high**
 | src/format-validators.ts       |     97% |         97% |       100% |      95% |
 | src/json-schema-versions.ts    |    100% |        100% |       100% |     100% |
 | src/json-schema.ts             |     99% |         99% |       100% |      99% |
-| src/json-validation.ts         |     96% |         96% |        86% |      94% |
+| src/json-validation.ts         |     97% |         96% |        86% |      94% |
 | src/report.ts                  |     91% |         91% |        79% |      88% |
 | src/schema-cache.ts            |     96% |         96% |       100% |      93% |
 | src/schema-compiler.ts         |     95% |         95% |       100% |      92% |
@@ -40,7 +40,7 @@ Line coverage status: **high**
 | src/validation/array.ts        |     97% |         97% |        83% |      96% |
 | src/validation/combinators.ts  |     96% |         96% |        90% |      96% |
 | src/validation/fast-shared.ts  |     83% |         85% |       100% |      67% |
-| src/validation/numeric.ts      |     94% |         94% |       100% |      95% |
+| src/validation/numeric.ts      |     94% |         95% |       100% |      95% |
 | src/validation/object.ts       |     97% |         97% |       100% |      96% |
 | src/validation/ref.ts          |     94% |         94% |       100% |      90% |
 | src/validation/result-reuse.ts |     77% |         75% |        86% |      75% |
