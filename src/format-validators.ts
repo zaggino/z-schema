@@ -71,11 +71,11 @@ const DIGIT_ZERO_CHAR_CODE = 0x30;
 const DIGIT_NINE_CHAR_CODE = 0x39;
 
 /**
- * Whether `value` holds a line terminator (LF, CR, U+2028 or U+2029) between `start` and `end`.
+ * Whether `value` holds a line terminator (LF, CR, U+2028 or U+2029) before `end`.
  * These are the characters `.` in a regular expression does not match.
  */
-const hasLineTerminator = (value: string, start: number, end: number): boolean => {
-  for (let i = start; i < end; i++) {
+const hasLineTerminator = (value: string, end: number): boolean => {
+  for (let i = 0; i < end; i++) {
     const code = value.charCodeAt(i);
     if (
       code === LINE_FEED_CHAR_CODE ||
@@ -143,7 +143,7 @@ const emailValidator: FormatValidatorFn = (email: unknown) => {
     return false;
   }
   // A line break is never part of the local part of an address literal.
-  if (hasLineTerminator(email, 0, at)) {
+  if (hasLineTerminator(email, at)) {
     return false;
   }
   if (!isIPModule.default(email.slice(at + 1 + IPV6_LITERAL_PREFIX.length, last), 6)) {
@@ -371,19 +371,21 @@ const LONE_SURROGATE_REGEX = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\
 // allowed. Leniently permits raw control chars (e.g. bare CR/LF), which stricter
 // RFC 5321 parsing forbids — an accepted limitation, not exercised by the suite.
 const QUOTED_LOCAL_PART_REGEX = /^"(?:[^"\\]|\\.)*"$/u;
-// Dot-string of RFC 5321 section 4.1.2, with the non-ASCII atext of RFC 6531 section 3.3.
-const UNQUOTED_LOCAL_PART_REGEX =
+// What an unquoted local part must not hold to be a Dot-string (RFC 5321 section 4.1.2): a leading, trailing or
+// double dot, or an ASCII character outside atext. RFC 6531 section 3.3 allows all non-ASCII characters; this is
+// stricter and rejects Unicode whitespace.
+const INVALID_DOT_STRING_REGEX =
   // eslint-disable-next-line no-control-regex
-  /^[^\s\u0000-\u001F\u007F"(),.:;<>@[\\\]]+(?:\.[^\s\u0000-\u001F\u007F"(),.:;<>@[\\\]]+)*$/u;
+  /^\.|\.\.|\.$|[\s\u0000-\u001F\u007F"(),:;<>@[\\\]]/;
 
 const isValidIdnEmailLocalPart = (localPart: string): boolean => {
   if (localPart.length === 0 || LONE_SURROGATE_REGEX.test(localPart)) {
     return false;
   }
-  if (localPart.length >= 2 && localPart.startsWith('"') && localPart.endsWith('"')) {
+  if (localPart.startsWith('"')) {
     return QUOTED_LOCAL_PART_REGEX.test(localPart);
   }
-  return UNQUOTED_LOCAL_PART_REGEX.test(localPart);
+  return !INVALID_DOT_STRING_REGEX.test(localPart);
 };
 
 const idnEmailValidator: FormatValidatorFn = (email: unknown) => {
