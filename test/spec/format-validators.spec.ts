@@ -624,6 +624,38 @@ describe('Format Validators', () => {
     });
   });
 
+  describe('IDN Email Format Validator', () => {
+    const idnEmailSchema = { type: 'string', format: 'idn-email' };
+
+    it('accepts only atext, and a dot between atoms, among ASCII characters in an unquoted local part', () => {
+      const validator = ZSchema.create();
+      const atext = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-/=?^_`{|}~";
+      const letter = String.fromCharCode(0x3_b4);
+      const mismatches: string[] = [];
+      for (let code = 0; code < 128; code++) {
+        const char = String.fromCharCode(code);
+        const cases = [
+          ['start', `${char}${letter}${letter}`],
+          ['middle', `${letter}${char}${letter}`],
+          ['end', `${letter}${letter}${char}`],
+        ];
+        for (const [position, localPart] of cases) {
+          const expected = atext.includes(char) || (char === '.' && position === 'middle');
+          if (validator.validateSafe(`${localPart}@example.com`, idnEmailSchema).valid !== expected) {
+            mismatches.push(`code ${code} at the ${position}`);
+          }
+        }
+      }
+      expect(mismatches).toEqual([]);
+    });
+
+    it('rejects a long dot-string with two consecutive dots near the end', () => {
+      const validator = ZSchema.create();
+      const data = `${'a.'.repeat(100_000)}.a@example.com`;
+      expect(validator.validateSafe(data, idnEmailSchema).valid).toBe(false);
+    });
+  });
+
   describe('Relative JSON Pointer Format Validator', () => {
     const relativeSchema = { type: 'string', format: 'relative-json-pointer' };
 

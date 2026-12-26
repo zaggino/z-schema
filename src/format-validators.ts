@@ -371,7 +371,10 @@ const LONE_SURROGATE_REGEX = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\
 // allowed. Leniently permits raw control chars (e.g. bare CR/LF), which stricter
 // RFC 5321 parsing forbids — an accepted limitation, not exercised by the suite.
 const QUOTED_LOCAL_PART_REGEX = /^"(?:[^"\\]|\\.)*"$/u;
-const UNQUOTED_LOCAL_PART_REGEX = /^[^\s@]+$/u;
+// Dot-string of RFC 5321 section 4.1.2, with the non-ASCII atext of RFC 6531 section 3.3.
+const UNQUOTED_LOCAL_PART_REGEX =
+  // eslint-disable-next-line no-control-regex
+  /^[^\s\u0000-\u001F\u007F"(),.:;<>@[\\\]]+(?:\.[^\s\u0000-\u001F\u007F"(),.:;<>@[\\\]]+)*$/u;
 
 const isValidIdnEmailLocalPart = (localPart: string): boolean => {
   if (localPart.length === 0 || LONE_SURROGATE_REGEX.test(localPart)) {
