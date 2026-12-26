@@ -73,6 +73,8 @@ describe('multipleOf', () => {
       [7.25, 0.5, false],
       [8.75000000000001, 0.25, false],
       [1e-20, 1, false],
+      // 2 ** 24 + 1, too wide for single precision
+      [16_777_217.000000004, 16_777_217, false],
       // these quotients round to an integer, or underflow to 0
       [Number.MAX_SAFE_INTEGER, 1.5, false],
       [7_400_432_433_120_244, 90.5, false],
