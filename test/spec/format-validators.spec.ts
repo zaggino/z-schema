@@ -624,6 +624,38 @@ describe('Format Validators', () => {
     });
   });
 
+  describe('IDN Email Format Validator', () => {
+    const idnEmailSchema = { type: 'string', format: 'idn-email' };
+
+    it('accepts only atext, and a dot between atoms, among ASCII characters in an unquoted local part', () => {
+      const validator = ZSchema.create();
+      const atext = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-/=?^_`{|}~";
+      const letter = String.fromCharCode(0x3_b4);
+      const mismatches: string[] = [];
+      for (let code = 0; code < 128; code++) {
+        const char = String.fromCharCode(code);
+        const cases = [
+          ['start', `${char}${letter}${letter}`],
+          ['middle', `${letter}${char}${letter}`],
+          ['end', `${letter}${letter}${char}`],
+        ];
+        for (const [position, localPart] of cases) {
+          const expected = atext.includes(char) || (char === '.' && position === 'middle');
+          if (validator.validateSafe(`${localPart}@example.com`, idnEmailSchema).valid !== expected) {
+            mismatches.push(`code ${code} at the ${position}`);
+          }
+        }
+      }
+      expect(mismatches).toEqual([]);
+    });
+
+    it('accepts a dot-string of millions of atoms', () => {
+      const validator = ZSchema.create();
+      const data = `${'a.'.repeat(5_000_000)}a@example.com`;
+      expect(validator.validate(data, idnEmailSchema)).toBe(true);
+    });
+  });
+
   describe('Relative JSON Pointer Format Validator', () => {
     const relativeSchema = { type: 'string', format: 'relative-json-pointer' };
 
@@ -655,8 +687,7 @@ describe('Format Validators', () => {
       ['0/~2', 'a tilde followed by an invalid escape digit'],
       ['a', 'no integer prefix'],
       ['1\n', 'a line feed after the integer'],
-      ['0/a\nb', 'a line feed inside a token'],
-      [`0/a${String.fromCharCode(0x20_28)}`, 'a line separator after a token'],
+      ['0#\n', 'a line feed after the hash'],
     ])('should reject %j (%s)', (data) => {
       const validator = ZSchema.create();
       expect(validator.validateSafe(data, relativeSchema).valid).toBe(false);

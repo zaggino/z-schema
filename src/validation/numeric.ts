@@ -13,30 +13,40 @@ import { shouldSkipValidate } from './shared.js';
 // A divisor with at most 20 binary digits after the point is an integer once scaled by this.
 const BINARY_FRACTION_SCALE = 2 ** 20;
 
-/** Pure decision behind `multipleOf`: whether the number `json` is a multiple of `multipleOf`. */
-export function isMultipleOf(json: number, multipleOf: number): boolean {
-  // Beyond the safe integers the quotient can't be trusted: it has no bits left for
-  // a fraction (1e20 / 3 is an integer), and it can overflow. The remainder of two
-  // doubles is exact at any magnitude, but costs more than the division, so only
-  // these values take it.
-  if (json > Number.MAX_SAFE_INTEGER || json < -Number.MAX_SAFE_INTEGER) {
-    if (json % multipleOf === 0) {
-      return true;
-    }
-    // A non-zero remainder settles it when the double is the divisor that was
-    // written: an integer, or a short binary fraction such as 1.5 or 0.25.
-    if (Number.isInteger(multipleOf) || Number.isInteger(multipleOf * BINARY_FRACTION_SCALE)) {
-      return false;
-    }
-    // Any other decimal (0.1, 0.01) is only approximated by its double, and at this
-    // magnitude that error exceeds the divisor, so neither the remainder nor the
-    // quotient can tell. It keeps the outcome of the quotient check below, as before:
-    // accepted, unless the quotient overflows.
-  }
+// Up to this magnitude, a double has room for the 20 fraction bits of an exact divisor's multiples,
+// so the quotient of a value that is not a multiple never rounds to an integer.
+const MAX_QUOTIENT_CHECKED = 2 ** 32;
 
-  const result = json / multipleOf;
-  return Number.isFinite(result) && Math.abs(result - Math.round(result)) < 1e-10;
-}
+/**
+ * Whether the double is the divisor that was written: an integer, or a short binary fraction such as 1.5 or 0.25,
+ * with at most 20 binary digits after the point and 24 in all. The single-precision check sets the second limit.
+ * It excludes large decimals such as 10000000000.1, whose double has few fraction bits left.
+ */
+const isExactDivisor = (multipleOf: number): boolean =>
+  Number.isInteger(multipleOf) ||
+  (Math.fround(multipleOf) === multipleOf && Number.isInteger(multipleOf * BINARY_FRACTION_SCALE));
+
+const isMultipleOfExact = (json: number, multipleOf: number): boolean => {
+  // Beyond this magnitude the quotient can round to an integer (1e20 / 3) or overflow.
+  // The remainder of two doubles is exact at any magnitude, but costs more than the division.
+  if (json > MAX_QUOTIENT_CHECKED || json < -MAX_QUOTIENT_CHECKED) {
+    return json % multipleOf === 0;
+  }
+  const quotient = json / multipleOf;
+  // A quotient of 0 is exact only for 0 itself; any other value underflowed.
+  return Number.isInteger(quotient) && (quotient !== 0 || json === 0);
+};
+
+// The double only approximates a divisor such as 0.1, so a multiple can have a quotient that is not quite an integer.
+const isMultipleOfApproximate = (json: number, multipleOf: number): boolean => {
+  const quotient = json / multipleOf;
+  // A non-zero remainder proves nothing here. A zero one decides when the quotient overflows.
+  return Math.abs(quotient - Math.round(quotient)) < 1e-10 || json % multipleOf === 0;
+};
+
+/** The check behind `multipleOf` for this divisor: whether a number is a multiple of it. Call it with the same divisor. */
+const multipleOfCheck = (multipleOf: number): ((json: number, multipleOf: number) => boolean) =>
+  isExactDivisor(multipleOf) ? isMultipleOfExact : isMultipleOfApproximate;
 
 export function multipleOfValidator(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown) {
   // http://json-schema.org/latest/json-schema-validation.html#rfc.section.5.1.1.2
@@ -48,14 +58,15 @@ export function multipleOfValidator(ctx: ZSchemaBase, report: Report, schema: Js
   }
 
   const multipleOf = schema.multipleOf!;
-  if (!isMultipleOf(json, multipleOf)) {
+  if (!multipleOfCheck(multipleOf)(json, multipleOf)) {
     report.addError('MULTIPLE_OF', [json, multipleOf], undefined, schema, 'multipleOf');
   }
 }
 
 export function compileMultipleOf(_state: BuildState, node: JsonSchemaInternal, checks: Check[]): void {
   const multipleOf = expectNumber(node.multipleOf);
-  checks.push((json) => typeof json !== 'number' || isMultipleOf(json, multipleOf));
+  const isMultiple = multipleOfCheck(multipleOf);
+  checks.push((json) => typeof json !== 'number' || isMultiple(json, multipleOf));
 }
 
 // ---------------------------------------------------------------------------

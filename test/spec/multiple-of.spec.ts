@@ -56,13 +56,31 @@ describe('multipleOf', () => {
       [136.675, 0.01, false],
       [0.3, 0.1, true],
       [0.35, 0.1, false],
-      [4.5, 1.5, true],
-      [7, 0.5, true],
-      [7.25, 0.5, false],
       [-0.3, 0.1, true],
       [0.0075, 0.0001, true],
       [0.00751, 0.0001, false],
+      // the double of a large decimal has few fraction bits left, but it is still an approximation
+      [70_000_000_000.7, 10_000_000_000.1, true],
     ])('%d is a multiple of %d: %s', (value, multipleOf, expected) => {
+      expect(isMultiple(value, multipleOf)).toBe(expected);
+    });
+  });
+
+  describe('integers and short binary fractions have no tolerance', () => {
+    it.each([
+      [4.5, 1.5, true],
+      [7, 0.5, true],
+      [7.25, 0.5, false],
+      [8.75000000000001, 0.25, false],
+      [1e-20, 1, false],
+      // 2 ** 24 + 1, too wide for single precision
+      [16_777_217.000000004, 16_777_217, false],
+      // these quotients round to an integer, or underflow to 0
+      [Number.MAX_SAFE_INTEGER, 1.5, false],
+      [7_400_432_433_120_244, 90.5, false],
+      [Number.MIN_VALUE, 2, false],
+      [-0, 2, true],
+    ])('%s is a multiple of %s: %s', (value, multipleOf, expected) => {
       expect(isMultiple(value, multipleOf)).toBe(expected);
     });
   });
@@ -90,6 +108,8 @@ describe('multipleOf', () => {
       [1e308, 0.5, true],
       [-1e308, 0.5, true],
       [1e308, 0.25, true],
+      // too fine a fraction to count as exact, so only the zero remainder accepts it
+      [1e308, 2 ** -21, true],
     ])('%s is a multiple of %s: %s', (value, multipleOf, expected) => {
       expect(isMultiple(value, multipleOf)).toBe(expected);
     });

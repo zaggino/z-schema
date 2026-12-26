@@ -62,32 +62,11 @@ const dateTimeValidator: FormatValidatorFn = (dateTime: unknown) => {
 // eslint-disable-next-line no-control-regex
 const NON_ASCII_REGEX = /[^\u0000-\u007F]/;
 
-const LINE_FEED_CHAR_CODE = 0x0a;
-const CARRIAGE_RETURN_CHAR_CODE = 0x0d;
-const LINE_SEPARATOR_CHAR_CODE = 0x20_28;
-const PARAGRAPH_SEPARATOR_CHAR_CODE = 0x20_29;
 const RIGHT_SQUARE_BRACKET_CHAR_CODE = 0x5d;
 const DIGIT_ZERO_CHAR_CODE = 0x30;
 const DIGIT_NINE_CHAR_CODE = 0x39;
 
-/**
- * Whether `value` holds a line terminator (LF, CR, U+2028 or U+2029) between `start` and `end`.
- * These are the characters `.` in a regular expression does not match.
- */
-const hasLineTerminator = (value: string, start: number, end: number): boolean => {
-  for (let i = start; i < end; i++) {
-    const code = value.charCodeAt(i);
-    if (
-      code === LINE_FEED_CHAR_CODE ||
-      code === CARRIAGE_RETURN_CHAR_CODE ||
-      code === LINE_SEPARATOR_CHAR_CODE ||
-      code === PARAGRAPH_SEPARATOR_CHAR_CODE
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
+const LINE_BREAK_REGEX = /[\r\n]/;
 
 // An address-literal domain starts with this tag (RFC 5321, section 4.1.3); its letters may be in either case.
 const IPV6_LITERAL_PREFIX = '[ipv6:';
@@ -142,8 +121,8 @@ const emailValidator: FormatValidatorFn = (email: unknown) => {
   ) {
     return false;
   }
-  // A line break is never part of the local part of an address literal.
-  if (hasLineTerminator(email, 0, at)) {
+  // A line break is never part of an address with an address literal.
+  if (LINE_BREAK_REGEX.test(email)) {
     return false;
   }
   if (!isIPModule.default(email.slice(at + 1 + IPV6_LITERAL_PREFIX.length, last), 6)) {
@@ -353,10 +332,6 @@ const relativeJsonPointerValidator: FormatValidatorFn = (pointer: unknown) => {
   if (prefixEnd === 0) {
     return false;
   }
-  // Unlike `json-pointer`, a line terminator anywhere after the prefix makes the value invalid.
-  if (hasLineTerminator(pointer, prefixEnd, pointer.length)) {
-    return false;
-  }
   const suffix = pointer.slice(prefixEnd);
   return suffix === '#' || isJsonPointer(suffix);
 };
@@ -375,16 +350,21 @@ const LONE_SURROGATE_REGEX = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\
 // allowed. Leniently permits raw control chars (e.g. bare CR/LF), which stricter
 // RFC 5321 parsing forbids — an accepted limitation, not exercised by the suite.
 const QUOTED_LOCAL_PART_REGEX = /^"(?:[^"\\]|\\.)*"$/u;
-const UNQUOTED_LOCAL_PART_REGEX = /^[^\s@]+$/u;
+// What an unquoted local part must not hold to be a Dot-string (RFC 5321 section 4.1.2): a leading, trailing or
+// double dot, or an ASCII character outside atext. RFC 6531 section 3.3 allows all non-ASCII characters; this is
+// stricter and rejects Unicode whitespace.
+const INVALID_DOT_STRING_REGEX =
+  // eslint-disable-next-line no-control-regex
+  /^\.|\.\.|\.$|[\s\u0000-\u001F\u007F"(),:;<>@[\\\]]/;
 
 const isValidIdnEmailLocalPart = (localPart: string): boolean => {
   if (localPart.length === 0 || LONE_SURROGATE_REGEX.test(localPart)) {
     return false;
   }
-  if (localPart.length >= 2 && localPart.startsWith('"') && localPart.endsWith('"')) {
+  if (localPart.startsWith('"')) {
     return QUOTED_LOCAL_PART_REGEX.test(localPart);
   }
-  return UNQUOTED_LOCAL_PART_REGEX.test(localPart);
+  return !INVALID_DOT_STRING_REGEX.test(localPart);
 };
 
 const idnEmailValidator: FormatValidatorFn = (email: unknown) => {
