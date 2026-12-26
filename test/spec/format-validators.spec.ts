@@ -637,6 +637,9 @@ describe('Format Validators', () => {
       ['10/a~0b~1c', 'a JSON Pointer with escaped tildes and slashes'],
       ['1/', 'a JSON Pointer with an empty token'],
       ['0//', 'a JSON Pointer with two empty tokens'],
+      ['0/a\nb', 'a line feed inside a token'],
+      [`0/a${String.fromCharCode(0x20_28)}`, 'a line separator after a token'],
+      ['0/\n', 'a token that is only a line feed'],
     ])('should accept %j (%s)', (data) => {
       const validator = ZSchema.create();
       expect(validator.validateSafe(data, relativeSchema).valid).toBe(true);
@@ -655,8 +658,7 @@ describe('Format Validators', () => {
       ['0/~2', 'a tilde followed by an invalid escape digit'],
       ['a', 'no integer prefix'],
       ['1\n', 'a line feed after the integer'],
-      ['0/a\nb', 'a line feed inside a token'],
-      [`0/a${String.fromCharCode(0x20_28)}`, 'a line separator after a token'],
+      ['0#\n', 'a line feed after the hash'],
     ])('should reject %j (%s)', (data) => {
       const validator = ZSchema.create();
       expect(validator.validateSafe(data, relativeSchema).valid).toBe(false);

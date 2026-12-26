@@ -53,7 +53,7 @@ describe('Format decisions match their reference definition', () => {
   const validator = ZSchema.create();
 
   const referenceRelativeJsonPointer = (pointer: string): boolean => {
-    const match = /^(?<int>0|[1-9]\d*)(?<suffix>.*)$/.exec(pointer);
+    const match = /^(?<int>0|[1-9]\d*)(?<suffix>.*)$/s.exec(pointer);
     if (!match) {
       return false;
     }

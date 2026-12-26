@@ -353,10 +353,6 @@ const relativeJsonPointerValidator: FormatValidatorFn = (pointer: unknown) => {
   if (prefixEnd === 0) {
     return false;
   }
-  // Unlike `json-pointer`, a line terminator anywhere after the prefix makes the value invalid.
-  if (hasLineTerminator(pointer, prefixEnd, pointer.length)) {
-    return false;
-  }
   const suffix = pointer.slice(prefixEnd);
   return suffix === '#' || isJsonPointer(suffix);
 };
