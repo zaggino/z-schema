@@ -19,7 +19,7 @@ z-schema ships with validators for all standard JSON Schema formats:
 | `date-time`             | RFC 3339 date-time (`2024-01-15T09:30:00Z`)                                        |
 | `time`                  | RFC 3339 time (`09:30:00Z`)                                                        |
 | `email`                 | RFC 5321 email address                                                             |
-| `idn-email`             | RFC 6531 internationalized email address                                           |
+| `idn-email`             | RFC 6531 internationalized email address, without address literals                 |
 | `hostname`              | RFC 1123 hostname                                                                  |
 | `host-name`             | Alias for `hostname`                                                               |
 | `idn-hostname`          | Internationalized hostname                                                         |

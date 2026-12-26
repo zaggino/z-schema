@@ -108,6 +108,8 @@ describe('multipleOf', () => {
       [1e308, 0.5, true],
       [-1e308, 0.5, true],
       [1e308, 0.25, true],
+      // too fine a fraction to count as exact, so only the zero remainder accepts it
+      [1e308, 2 ** -21, true],
     ])('%s is a multiple of %s: %s', (value, multipleOf, expected) => {
       expect(isMultiple(value, multipleOf)).toBe(expected);
     });

@@ -44,7 +44,7 @@ const isMultipleOfApproximate = (json: number, multipleOf: number): boolean => {
   return Math.abs(quotient - Math.round(quotient)) < 1e-10 || json % multipleOf === 0;
 };
 
-/** The check behind `multipleOf` for this divisor: whether a number is a multiple of it. */
+/** The check behind `multipleOf` for this divisor: whether a number is a multiple of it. Call it with the same divisor. */
 const multipleOfCheck = (multipleOf: number): ((json: number, multipleOf: number) => boolean) =>
   isExactDivisor(multipleOf) ? isMultipleOfExact : isMultipleOfApproximate;
 
