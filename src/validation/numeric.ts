@@ -13,6 +13,10 @@ import { shouldSkipValidate } from './shared.js';
 // A divisor with at most 20 binary digits after the point is an integer once scaled by this.
 const BINARY_FRACTION_SCALE = 2 ** 20;
 
+/** Whether the double is the divisor that was written: an integer, or a short binary fraction such as 1.5 or 0.25. */
+const isExactDivisor = (multipleOf: number): boolean =>
+  Number.isInteger(multipleOf) || Number.isInteger(multipleOf * BINARY_FRACTION_SCALE);
+
 /** Pure decision behind `multipleOf`: whether the number `json` is a multiple of `multipleOf`. */
 export function isMultipleOf(json: number, multipleOf: number): boolean {
   // Beyond the safe integers the quotient can't be trusted: it has no bits left for
@@ -25,7 +29,7 @@ export function isMultipleOf(json: number, multipleOf: number): boolean {
     }
     // A non-zero remainder settles it when the double is the divisor that was
     // written: an integer, or a short binary fraction such as 1.5 or 0.25.
-    if (Number.isInteger(multipleOf) || Number.isInteger(multipleOf * BINARY_FRACTION_SCALE)) {
+    if (isExactDivisor(multipleOf)) {
       return false;
     }
     // Any other decimal (0.1, 0.01) is only approximated by its double, and at this
@@ -35,7 +39,12 @@ export function isMultipleOf(json: number, multipleOf: number): boolean {
   }
 
   const result = json / multipleOf;
-  return Number.isFinite(result) && Math.abs(result - Math.round(result)) < 1e-10;
+  const nearest = Math.round(result);
+  if (result === nearest) {
+    return Number.isFinite(result);
+  }
+  // A true multiple of an exact divisor has an integer quotient, so only an approximated divisor gets a tolerance.
+  return Math.abs(result - nearest) < 1e-10 && !isExactDivisor(multipleOf);
 }
 
 export function multipleOfValidator(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown) {
