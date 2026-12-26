@@ -13,38 +13,43 @@ import { shouldSkipValidate } from './shared.js';
 // A divisor with at most 20 binary digits after the point is an integer once scaled by this.
 const BINARY_FRACTION_SCALE = 2 ** 20;
 
-/** Whether the double is the divisor that was written: an integer, or a short binary fraction such as 1.5 or 0.25. */
+// Up to this magnitude, a double has room for the 20 fraction bits of an exact divisor's multiples,
+// so the quotient of a value that is not a multiple never rounds to an integer.
+const MAX_QUOTIENT_CHECKED = 2 ** 32;
+
+/**
+ * Whether the double is the divisor that was written: an integer, or a short binary fraction such as 1.5 or 0.25.
+ * The single-precision check excludes large decimals such as 10000000000.1, whose double has few fraction bits
+ * left and so looks like a short binary fraction.
+ */
 const isExactDivisor = (multipleOf: number): boolean =>
-  Number.isInteger(multipleOf) || Number.isInteger(multipleOf * BINARY_FRACTION_SCALE);
+  Number.isInteger(multipleOf) ||
+  (Math.fround(multipleOf) === multipleOf && Number.isInteger(multipleOf * BINARY_FRACTION_SCALE));
 
 /** Pure decision behind `multipleOf`: whether the number `json` is a multiple of `multipleOf`. */
 export function isMultipleOf(json: number, multipleOf: number): boolean {
-  // Beyond the safe integers the quotient can't be trusted: it has no bits left for
-  // a fraction (1e20 / 3 is an integer), and it can overflow. The remainder of two
-  // doubles is exact at any magnitude, but costs more than the division, so only
-  // these values take it.
-  if (json > Number.MAX_SAFE_INTEGER || json < -Number.MAX_SAFE_INTEGER) {
+  // Beyond this magnitude the quotient can't be trusted: it can round to an integer
+  // (1e20 / 3), and it can overflow. The remainder of two doubles is exact at any
+  // magnitude, but costs more than the division, so only these values take it.
+  if (json > MAX_QUOTIENT_CHECKED || json < -MAX_QUOTIENT_CHECKED) {
     if (json % multipleOf === 0) {
       return true;
     }
-    // A non-zero remainder settles it when the double is the divisor that was
-    // written: an integer, or a short binary fraction such as 1.5 or 0.25.
     if (isExactDivisor(multipleOf)) {
       return false;
     }
-    // Any other decimal (0.1, 0.01) is only approximated by its double, and at this
-    // magnitude that error exceeds the divisor, so neither the remainder nor the
-    // quotient can tell. It keeps the outcome of the quotient check below, as before:
-    // accepted, unless the quotient overflows.
+    // Any other decimal (0.1, 0.01) is only approximated by its double, so a non-zero
+    // remainder proves nothing. It keeps the outcome of the quotient check below, which
+    // accepts every value whose quotient is too large to hold a fraction, unless it overflows.
   }
 
-  const result = json / multipleOf;
-  const nearest = Math.round(result);
-  if (result === nearest) {
-    return Number.isFinite(result);
+  const quotient = json / multipleOf;
+  // A quotient of 0 is exact only for 0 itself; any other value underflowed.
+  if (Number.isInteger(quotient) && (quotient !== 0 || json === 0)) {
+    return true;
   }
-  // A true multiple of an exact divisor has an integer quotient, so only an approximated divisor gets a tolerance.
-  return Math.abs(result - nearest) < 1e-10 && !isExactDivisor(multipleOf);
+  // A multiple of an exact divisor has an integer quotient, so only an approximated divisor gets a tolerance.
+  return Math.abs(quotient - Math.round(quotient)) < 1e-10 && !isExactDivisor(multipleOf);
 }
 
 export function multipleOfValidator(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown) {
