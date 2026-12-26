@@ -62,32 +62,11 @@ const dateTimeValidator: FormatValidatorFn = (dateTime: unknown) => {
 // eslint-disable-next-line no-control-regex
 const NON_ASCII_REGEX = /[^\u0000-\u007F]/;
 
-const LINE_FEED_CHAR_CODE = 0x0a;
-const CARRIAGE_RETURN_CHAR_CODE = 0x0d;
-const LINE_SEPARATOR_CHAR_CODE = 0x20_28;
-const PARAGRAPH_SEPARATOR_CHAR_CODE = 0x20_29;
 const RIGHT_SQUARE_BRACKET_CHAR_CODE = 0x5d;
 const DIGIT_ZERO_CHAR_CODE = 0x30;
 const DIGIT_NINE_CHAR_CODE = 0x39;
 
-/**
- * Whether `value` holds a line terminator (LF, CR, U+2028 or U+2029) before `end`.
- * These are the characters `.` in a regular expression does not match.
- */
-const hasLineTerminator = (value: string, end: number): boolean => {
-  for (let i = 0; i < end; i++) {
-    const code = value.charCodeAt(i);
-    if (
-      code === LINE_FEED_CHAR_CODE ||
-      code === CARRIAGE_RETURN_CHAR_CODE ||
-      code === LINE_SEPARATOR_CHAR_CODE ||
-      code === PARAGRAPH_SEPARATOR_CHAR_CODE
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
+const LINE_BREAK_REGEX = /[\r\n]/;
 
 // An address-literal domain starts with this tag (RFC 5321, section 4.1.3); its letters may be in either case.
 const IPV6_LITERAL_PREFIX = '[ipv6:';
@@ -142,8 +121,8 @@ const emailValidator: FormatValidatorFn = (email: unknown) => {
   ) {
     return false;
   }
-  // A line break is never part of the local part of an address literal.
-  if (hasLineTerminator(email, at)) {
+  // A line break is never part of an address with an address literal.
+  if (LINE_BREAK_REGEX.test(email)) {
     return false;
   }
   if (!isIPModule.default(email.slice(at + 1 + IPV6_LITERAL_PREFIX.length, last), 6)) {
