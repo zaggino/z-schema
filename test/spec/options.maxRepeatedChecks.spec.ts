@@ -95,7 +95,7 @@ const smallestLimit = (node: object, options: ZSchemaOptions = {}) => {
 };
 
 /** How often a validation with a `customValidator` reads a property of the data. */
-const readsWith = (extra: ZSchemaOptions) => {
+const readsWith = (extra: ZSchemaOptions, node: object = {}) => {
   let reads = 0;
   const data = {
     get a() {
@@ -103,7 +103,7 @@ const readsWith = (extra: ZSchemaOptions) => {
       return {};
     },
   };
-  ZSchema.create({ ...extra, safe: true, customValidator: () => {} }).validate(data, manyWays());
+  ZSchema.create({ ...extra, safe: true, customValidator: () => {} }).validate(data, manyWays(node));
   return reads;
 };
 
@@ -118,6 +118,11 @@ describe('maxRepeatedChecks', () => {
     const options = { customFormats: { mine: () => true } };
 
     expect(smallestLimit({ required: ['b'], format: 'mine' }, options)).toBe(smallestLimit({ required: ['b'] }));
+  });
+
+  it('runs no pass for a custom format when formats are not asserted', () => {
+    const options = { formatAssertions: false, customFormats: { mine: () => true } };
+    expect(readsWith(options, { format: 'mine' })).toBe(readsWith({}));
   });
 
   it('allows as many repeats as the limit and ends the validation at one more', () => {

@@ -6,7 +6,6 @@ import type { SizeLimit, SizeLimitFlags } from './validation/size-limits.js';
 import type { ZSchemaBase } from './z-schema-base.js';
 import type { ZSchemaOptions } from './z-schema-options.js';
 
-import { getId } from './json-schema.js';
 import { compileSchemaRegex } from './utils/schema-regex.js';
 import { isObject, whatIs } from './utils/what-is.js';
 import {
@@ -48,7 +47,13 @@ import {
   propertyNamesValidator,
   requiredValidator,
 } from './validation/object.js';
-import { isResolvedLegacyTarget, resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
+import {
+  enteredScope,
+  isResolvedLegacyTarget,
+  resolveDynamicRef,
+  resolveRecursiveRef,
+  walkLegacyRef,
+} from './validation/ref.js';
 import { finishRun, isRepeatedFor, reuseOrStart } from './validation/result-reuse.js';
 import {
   deferUntilAsyncTasksComplete,
@@ -716,9 +721,7 @@ export function validate(
   const dynamicScopeStack = report.__$dynamicScopeStack;
   let pushedRecursiveAnchor = false;
   let pushedDynamicScope = false;
-  const schemaId = getId(schema);
-  const schemaResourceRoot = schema.__$resourceRoot;
-  const dynamicScopeEntry = schemaResourceRoot || (isRoot || typeof schemaId === 'string' ? schema : undefined);
+  const dynamicScopeEntry = enteredScope(schema, isRoot);
   if (dynamicScopeEntry && dynamicScopeStack.at(-1) !== dynamicScopeEntry) {
     dynamicScopeStack.push(dynamicScopeEntry);
     pushedDynamicScope = true;
@@ -792,13 +795,13 @@ export function validate(
   let keys = validationVocabularyEnabled ? plan.keys : getVocabDisabledKeys(plan);
 
   // With breakOnFirstError, a failed type check leaves nothing else to run for this node, the hook included
-  let typeFailed = false;
+  let stoppedAtType = false;
   // type checking first
   if (validationVocabularyEnabled && schema.type) {
     report.schemaPath.push('type');
     JsonValidators.type(ctx, report, schema, json);
     report.schemaPath.pop();
-    typeFailed = stopsAtError(ctx, report);
+    stoppedAtType = stopsAtError(ctx, report);
   }
 
   // now iterate all the keys in schema and execute validation methods
@@ -807,7 +810,7 @@ export function validate(
   let deferredUnevaluatedKeys: Array<keyof JsonSchemaAll> | undefined;
   // Captured once; consumed (set to undefined) when chained after a deferred unevaluated* check.
   const configuredHook = typeof ctx.options.customValidator === 'function' ? ctx.options.customValidator : undefined;
-  let hook = report.run.pass === 'final' && !typeFailed ? configuredHook : undefined;
+  let hook = report.run.pass === 'final' && !stoppedAtType ? configuredHook : undefined;
   const exactStop = stopsAtError(ctx, report);
   // A value over a size limit of the node skips the content checks and the child validation of the node. Not with a
   // customValidator: it may change the value while the node is validated, so the size comparison made before the
@@ -832,7 +835,7 @@ export function validate(
       overLimit = true;
     }
   }
-  if (exactStop && !typeFailed) {
+  if (exactStop && !stoppedAtType) {
     runFirstKeyOnly(ctx, report, schema, json, validationVocabularyEnabled);
   }
   const loopEnd = exactStop ? 0 : keys.length;

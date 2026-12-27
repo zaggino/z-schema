@@ -425,7 +425,7 @@ const inbuiltValidators = createDict<FormatValidatorFn>({
   uuid: uuidValidator,
 });
 
-const inbuiltValidatorFns = new Set<FormatValidatorFn>(Object.values(inbuiltValidators).concat(strictUriValidator));
+const inbuiltValidatorFns = new Set<FormatValidatorFn>(Object.values(inbuiltValidators));
 
 /** Returns true if `fn` is a known synchronous validator, i.e. one of the built-in format validators. */
 export function isSyncBuiltInFormatValidator(fn: FormatValidatorFn): boolean {

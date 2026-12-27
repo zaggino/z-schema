@@ -142,7 +142,7 @@ export function knownOutcome(run: ValidationRun, format: FormatValidatorFn, json
     return outcome;
   }
   if (formats.clock === outcome.since && formats.records.get(json)?.comparedAt === run.dataEpoch) {
-    // no user code has run since the last comparison, and that found no change
+    // no customValidator has run since the last comparison, and that found no change
     return outcome;
   }
   if (walkContent(formats, json, true, run.dataEpoch) > outcome.since) {
@@ -150,6 +150,11 @@ export function knownOutcome(run: ValidationRun, format: FormatValidatorFn, json
     return undefined;
   }
   return outcome;
+}
+
+/** Whether the current pass has met an unsettled format, so that another pass will replace it. */
+export function willBeDropped(run: ValidationRun): boolean {
+  return run.formats !== undefined && run.formats.pending.length > 0;
 }
 
 /** A task that runs `task` when first run and shares the result with every later run. */
@@ -204,26 +209,39 @@ export function recordTask(
   return shared;
 }
 
+/**
+ * Runs the task of `entry`, stores its outcome and calls `done`. The first answer counts: a callback format can answer
+ * more than once, or throw after its answer.
+ */
+function settleOne({ byValue, json, since, task }: PendingFormat, done: () => void): void {
+  let answered = false;
+  const settle = (outcome: FormatOutcome): void => {
+    if (!answered) {
+      answered = true;
+      byValue.set(json, outcome);
+      done();
+    }
+  };
+  try {
+    task((result) => {
+      settle({ kind: 'settled', valid: result === true, since });
+    });
+  } catch (error) {
+    // counts only if a later pass still asks for the value
+    settle({ kind: 'thrown', error, since });
+  }
+}
+
 /** Runs every task and calls `done` once all of them have an outcome. */
 function settleAll(pending: PendingFormat[], done: (result: unknown) => void): void {
   let left = pending.length;
-  const settle = (entry: PendingFormat, outcome: FormatOutcome): void => {
-    entry.byValue.set(entry.json, outcome);
+  const settled = (): void => {
     if (--left === 0) {
       done(undefined);
     }
   };
   for (let i = 0; i < pending.length; i++) {
-    const entry = pending[i];
-    const { since } = entry;
-    try {
-      entry.task((result) => {
-        settle(entry, { kind: 'settled', valid: result === true, since });
-      });
-    } catch (error) {
-      // counts only if a later pass still asks for the value
-      settle(entry, { kind: 'thrown', error, since });
-    }
+    settleOne(pending[i], settled);
   }
 }
 

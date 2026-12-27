@@ -151,6 +151,48 @@ describe('async formats in shared definitions', () => {
     expect((result.err as { cause?: unknown }).cause).toBe(thrown);
   });
 
+  it.each([
+    [
+      'answers again',
+      (done: (valid: boolean) => void) => {
+        done(true);
+      },
+    ],
+    [
+      'throws',
+      () => {
+        throw new Error('late');
+      },
+    ],
+  ])('keeps the first answer of a callback format that then %s', async (_name, then) => {
+    const validator = ZSchema.create({ async: true, safe: true });
+    validator.registerFormat('later', ((value: unknown, done: (valid: boolean) => void) => {
+      if (value === 'b') {
+        setTimeout(done, 0, false);
+        return;
+      }
+      done(false);
+      then(done);
+    }) as never);
+
+    const result = await validator.validate({ a: 'a', b: 'b' }, { $defs, properties: { a: top, b: top } });
+    expect(result.valid).toBe(false);
+    const paths = result.err?.details?.map(({ path }) => path);
+    expect(new Set(paths)).toEqual(new Set(['#/a', '#/b']));
+  });
+
+  it('passes on what a callback format throws', async () => {
+    const error = new Error('broken');
+    const validator = ZSchema.create({ async: true, safe: true });
+    validator.registerFormat('later', ((_value: unknown, _done: (valid: boolean) => void) => {
+      throw error;
+    }) as never);
+
+    const result = await validator.validate('x', { $defs, ...top });
+    expect(result.valid).toBe(false);
+    expect(result.err?.cause).toBe(error);
+  });
+
   it('reports only the timeout for a format that never answers', async () => {
     const { validator } = setup({ asyncTimeout: 30 }, () => new Promise(() => {}));
 

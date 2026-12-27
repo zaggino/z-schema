@@ -408,6 +408,16 @@ const chainToP8 = (): Record<string, unknown> =>
     ])
   );
 
+describe('errors of a custom format in a shared definition', () => {
+  it('are marked as truncated when maxErrors leaves some out', () => {
+    const { validator } = counting('draft2020-12', false, { maxErrors: 1 });
+    const schema = { items: { $ref: '#/$defs/p8' }, $defs: { p0: { format: 'count' }, ...chainToP8() } };
+    const { err } = validator.validate(['x', 'y'], schema);
+    expect(err?.details).toHaveLength(1);
+    expect(err?.truncated).toBe(true);
+  });
+});
+
 // `gen` accepts anything by its own anchor; `str` and `num` move its reference to theirs.
 const anchored = (
   allOf: object[],
@@ -576,6 +586,36 @@ describe('definitions reached under different dynamic scopes', () => {
     expect(validator.validate({ a: 1 }, schema).err?.details?.map(({ code }) => code)).toEqual([
       'OBJECT_UNEVALUATED_PROPERTIES',
     ]);
+  });
+
+  // `branch` is a dynamic scope only because it starts a report, and only that moves the reference of `gen` to `own`.
+  it.each(
+    ['anyOf', 'oneOf', 'if'].flatMap((keyword) => [
+      { keyword, own: 'object', valid: true },
+      { keyword, own: 'string', valid: false },
+    ])
+  )('collects the properties of a branch of $keyword as it was validated, $own', ({ keyword, own, valid }) => {
+    const branch = {
+      anyOf: [{ ...at('gen'), properties: { foo: true } }, true],
+      $defs: { own: { $id: 'http://e/own', $dynamicAnchor: 'x', type: own } },
+    };
+    const schema = {
+      $schema: DRAFT_URIS[3],
+      $id: 'http://e/root',
+      [keyword]: keyword === 'if' ? branch : [branch],
+      unevaluatedProperties: false,
+      properties: { never: { $ref: '#/$defs/p8' } },
+      $defs: {
+        gen: {
+          $id: 'http://e/gen',
+          $dynamicRef: '#x',
+          $defs: { d: { $dynamicAnchor: 'x', type: own === 'object' ? 'string' : 'object' } },
+        },
+        p0: {},
+        ...chainToP8(),
+      },
+    };
+    expect(counting('draft2020-12', true).validator.validate({ foo: 1 }, schema).valid).toBe(valid);
   });
 
   // `gen` has a property `foo` only where its anchor `x` accepts an object, which is under `O`.

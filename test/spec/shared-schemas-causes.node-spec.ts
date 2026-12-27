@@ -221,7 +221,13 @@ describe('definitions shared by many paths that are harder to reuse', { timeout:
       const locations = input === 'positions' || cause.name === '$recursiveRef' ? 2 : 1;
       // failed runs build details, up to ten times `maxErrors`, before they reuse failed results
       const limit = levels * locations + (valid ? 0 : 10 * MAX_ERRORS);
-      const calls = [cause.format && counter.format, cause.hook && counter.hook].filter((n) => n !== undefined);
+      const calls: number[] = [];
+      if (cause.format !== undefined) {
+        calls.push(counter.format);
+      }
+      if (cause.hook !== undefined) {
+        calls.push(counter.hook);
+      }
       if (
         calls.some((n) => n === 0 || n > limit) ||
         result.err?.details?.some(({ code }) => code === 'MAX_REPEATED_CHECKS_EXCEEDED')

@@ -101,6 +101,13 @@ describe('customValidator option: changing the value', () => {
     expect(validator.validate({ a: 1 }, schema).valid).toBe(false);
     expect(seen).toEqual(['root']);
   });
+
+  it('does not run for a value of the wrong type with breakOnFirstError', () => {
+    const seen: string[] = [];
+    const validator = ZSchema.create({ safe: true, breakOnFirstError: true, customValidator: recordTags(seen) });
+    expect(validator.validate(1, tagged({ tag: 'root', type: 'object' })).valid).toBe(false);
+    expect(seen).toEqual([]);
+  });
 });
 
 // Each level reaches the one below twice, so the leaf is a subschema that many paths lead to.

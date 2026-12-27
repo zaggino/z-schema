@@ -3,14 +3,22 @@ import type { ZSchemaBase } from '../z-schema-base.js';
 import type { BuildState, Check, FastValidator } from './fast-shared.js';
 import type { ResolvedAnchors } from './ref.js';
 
-import { getId } from '../json-schema.js';
 import { Report } from '../report.js';
 import { DEFAULT_MAX_RECURSION_DEPTH } from '../utils/constants.js';
 import { compileSchemaRegex } from '../utils/schema-regex.js';
 import { isObject } from '../utils/what-is.js';
 import { getCachedValidationResult } from './branch-verdicts.js';
 import { deferToInterpreter, isLimited, unsupported } from './fast-shared.js';
-import { anchorsHold, replayAnchorReads, resolvedAnchorsSince, resolveDynamicRef, resolveRecursiveRef } from './ref.js';
+import {
+  anchorsHold,
+  enteredScope,
+  replayAnchorReads,
+  reportScope,
+  resolvedAnchorsSince,
+  resolveDynamicRef,
+  resolveRecursiveRef,
+} from './ref.js';
+import { willBeDropped } from './settle-formats.js';
 import { deferOrRunSync } from './shared.js';
 
 // ---------------------------------------------------------------------------
@@ -165,6 +173,8 @@ function addEvaluatedProperties(
  *
  * This has a compiled twin (`collectorFor` and the functions it calls, further down); any change here must be
  * mirrored there.
+ * @param startsReport - Whether validation ran the node as the root of a sub-report, as it does the branches of
+ * `anyOf`, `oneOf` and `if`.
  */
 function collectEvaluated(
   ctx: ZSchemaBase,
@@ -173,7 +183,8 @@ function collectEvaluated(
   json: unknown,
   dataKeys: string[] | undefined,
   evaluation: Evaluation,
-  depth: number
+  depth: number,
+  startsReport = false
 ): boolean {
   if (!currentSchema || typeof currentSchema === 'boolean') {
     return false;
@@ -187,13 +198,14 @@ function collectEvaluated(
   }
   if (currentSchema.__$repeated === undefined) {
     return report.run.reuses
-      ? collectInScope(ctx, report, currentSchema, json, dataKeys, evaluation, depth)
+      ? collectInScope(ctx, report, currentSchema, json, dataKeys, evaluation, depth, startsReport)
       : collectFromNode(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
   }
+  const rootScope = reportScope(currentSchema, startsReport);
   const visits = visitsOf(evaluation, currentSchema);
   const earlier = visits[depth];
   if (earlier !== undefined) {
-    const count = typeof earlier === 'number' ? earlier : replayVisit(report, earlier);
+    const count = typeof earlier === 'number' ? earlier : replayVisit(report, earlier, rootScope);
     if (count !== undefined) {
       // the depth grows by one per step, so every depth error names the first depth past the limit
       repeatDepthErrors(report, evaluation, Math.floor(maxDepth) + 1, count);
@@ -202,9 +214,9 @@ function collectEvaluated(
   }
   const before = evaluation.depthErrors;
   const { anchorReadCount } = report.run;
-  const all = collectInScope(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
+  const all = collectInScope(ctx, report, currentSchema, json, dataKeys, evaluation, depth, startsReport);
   const depthErrors = evaluation.depthErrors - before;
-  const anchors = resolvedAnchorsSince(report, anchorReadCount);
+  const anchors = resolvedAnchorsSince(report, anchorReadCount, rootScope);
   if (anchors === undefined) {
     visits[depth] = depthErrors;
   } else if (Array.isArray(earlier)) {
@@ -220,10 +232,14 @@ function collectEvaluated(
 }
 
 /** The depth errors of the visit made under the current anchors; `undefined` when there was none. */
-function replayVisit(report: Report, visits: AnchoredVisit[]): number | undefined {
+function replayVisit(
+  report: Report,
+  visits: AnchoredVisit[],
+  rootScope: JsonSchemaInternal | undefined
+): number | undefined {
   for (let i = 0; i < visits.length; i++) {
     const { anchors, depthErrors } = visits[i];
-    if (anchorsHold(report, anchors)) {
+    if (anchorsHold(report, anchors, rootScope)) {
       replayAnchorReads(report, anchors);
       return depthErrors;
     }
@@ -242,10 +258,11 @@ function collectInScope(
   json: unknown,
   dataKeys: string[] | undefined,
   evaluation: Evaluation,
-  depth: number
+  depth: number,
+  startsReport: boolean
 ): boolean {
   const scopes = report.__$dynamicScopeStack;
-  const scope = currentSchema.__$resourceRoot || (typeof getId(currentSchema) === 'string' ? currentSchema : undefined);
+  const scope = enteredScope(currentSchema, startsReport);
   const pushedScope = scope !== undefined && scopes.at(-1) !== scope;
   if (pushedScope) {
     scopes.push(scope);
@@ -404,7 +421,7 @@ function collectFromNode(
         ctx._jsonValidate(subReport, subSchema, json);
         passed = settledPass(subReport);
       }
-      if (passed && collectEvaluated(ctx, report, subSchema, json, dataKeys, evaluation, depth + 1)) {
+      if (passed && collectEvaluated(ctx, report, subSchema, json, dataKeys, evaluation, depth + 1, true)) {
         return true;
       }
     }
@@ -420,7 +437,7 @@ function collectFromNode(
         ctx._jsonValidate(subReport, subSchema, json);
         passed = settledPass(subReport);
       }
-      if (passed && collectEvaluated(ctx, report, subSchema, json, dataKeys, evaluation, depth + 1)) {
+      if (passed && collectEvaluated(ctx, report, subSchema, json, dataKeys, evaluation, depth + 1, true)) {
         return true;
       }
     }
@@ -435,7 +452,7 @@ function collectFromNode(
       condPassed = settledPass(condReport);
     }
     if (condPassed) {
-      if (collectEvaluated(ctx, report, currentSchema.if, json, dataKeys, evaluation, depth + 1)) {
+      if (collectEvaluated(ctx, report, currentSchema.if, json, dataKeys, evaluation, depth + 1, true)) {
         return true;
       }
       if (
@@ -552,15 +569,13 @@ export function unevaluatedItemsValidator(ctx: ZSchemaBase, report: Report, sche
       const subReport = Report.createSubReport(report, i);
       ctx._jsonValidate(subReport, unevalSchema, json[i]);
       if (subReport.errors.length > 0) {
-        report.dataDepthLeft++;
         report.addError('ARRAY_UNEVALUATED_ITEMS', undefined, undefined, schema, 'unevaluatedItems');
-        const { formats } = report.run;
-        if (formats === undefined || formats.pending.length === 0) {
-          return;
+        if (willBeDropped(report.run)) {
+          // look for formats in the other items too
+          continue;
         }
-        // this pass is dropped, so it looks for formats in the other items too
-        report.dataDepthLeft--;
-        continue;
+        pendingReports = undefined;
+        break;
       }
       if (subReport.asyncTasks.length > 0) {
         if (pendingReports === undefined) {

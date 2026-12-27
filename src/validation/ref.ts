@@ -77,6 +77,19 @@ export function findOuterAnchor(
   return innermost === undefined ? undefined : anchorInScope(report, innermost, name);
 }
 
+/**
+ * The dynamic scope that a node enters: its resource root, or the node itself when it has an id or starts a report, as
+ * the branches of `anyOf`, `oneOf` and `if` do. Validation and the collection of evaluated keys both follow it.
+ */
+export function enteredScope(schema: JsonSchemaInternal, startsReport: boolean): JsonSchemaInternal | undefined {
+  return schema.__$resourceRoot || (startsReport || typeof getId(schema) === 'string' ? schema : undefined);
+}
+
+/** The node when it is a dynamic scope only because it starts a report. */
+export function reportScope(schema: JsonSchemaInternal, startsReport: boolean): JsonSchemaInternal | undefined {
+  return startsReport && !schema.__$resourceRoot && typeof getId(schema) !== 'string' ? schema : undefined;
+}
+
 // ---------------------------------------------------------------------------
 // Anchors a result depends on
 // ---------------------------------------------------------------------------

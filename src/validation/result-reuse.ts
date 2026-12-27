@@ -3,8 +3,7 @@ import type { Report } from '../report.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
 import type { ResolvedAnchors } from './ref.js';
 
-import { getId } from '../json-schema.js';
-import { anchorsHold, replayAnchorReads, resolvedAnchorsSince, sameAnchors } from './ref.js';
+import { anchorsHold, replayAnchorReads, reportScope, resolvedAnchorsSince, sameAnchors } from './ref.js';
 import { stopsAtError } from './shared.js';
 
 /** The result of validating one data value against one repeated subschema, with the state the result depends on. */
@@ -184,11 +183,7 @@ export function reuseOrStart(
   const kind = runKind(ctx, report, json);
   // as `validate` will see it: a node without its own meta-schema falls back to that of the root
   const rootMeta = (report.rootSchema ?? entered).__$schemaResolved;
-  // `validate` adds the root of a report to the dynamic scopes when nothing else makes it one
-  const rootScope =
-    report.rootSchema === undefined && !entered.__$resourceRoot && typeof getId(entered) !== 'string'
-      ? entered
-      : undefined;
+  const rootScope = reportScope(entered, report.rootSchema === undefined);
   const location = typeof ctx.options.customValidator === 'function' ? JSON.stringify(report.getFullDataPath()) : '';
   run.results ??= new Map();
   let memos = run.results.get(location);

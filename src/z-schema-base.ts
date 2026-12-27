@@ -246,7 +246,7 @@ export class ZSchemaBase {
       };
       markRepeatedNodes(_schema, !isModernDraft(this.options.version));
       const reuses = _schema.__$hasRepeated === true;
-      const formats = reuses ? _schema.__$formats : undefined;
+      const formats = reuses && this.options.formatAssertions !== false ? _schema.__$formats : undefined;
       if (formats !== undefined && namesCustomFormat(formats, this.options)) {
         validateSettlingFormats(this, report, _schema, json, limits);
       } else {
