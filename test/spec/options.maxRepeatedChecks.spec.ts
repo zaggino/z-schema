@@ -151,6 +151,19 @@ describe('maxRepeatedChecks', () => {
     expect(new Set(codes(err))).toEqual(new Set(['INVALID_TYPE']));
   });
 
+  it('does not count failed repeats that report their errors, which maxErrors limits', () => {
+    const levels = 14;
+    const defs: Record<string, object> = { a0: { type: 'string' } };
+    for (let i = 1; i <= levels; i++) {
+      defs[`a${i}`] = { allOf: [{ $ref: `#/$defs/a${i - 1}` }, { $ref: `#/$defs/a${i - 1}` }] };
+    }
+    const schema = { $defs: defs, $ref: `#/$defs/a${levels}` };
+    // more failures than the report holds, so some leave no detail
+    const options = { safe: true, maxErrors: 100, maxRepeatedChecks: levels } as const;
+    expect(new Set(codes(ZSchema.create(options).validate(1, schema).err))).toEqual(new Set(['INVALID_TYPE']));
+    expect(codes(ZSchema.create({ ...options, maxErrors: Infinity }).validate(1, schema).err)).toEqual([CODE]);
+  });
+
   it('does not count reused results, so a long array stays below the default', () => {
     const items = { $ref: '#' };
     const schema = { type: ['array', 'object'], items, allOf: [{ items }, { items }] };

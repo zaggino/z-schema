@@ -54,6 +54,8 @@ export interface StoredResults extends MemosByKind {
  * @internal
  */
 export interface RunStart {
+  /** Whether the run counts towards `maxRepeatedChecks`. */
+  counted: boolean;
   errors: number;
   asyncTasks: number;
   deferredTasks: number;
@@ -152,15 +154,16 @@ function memosAt(report: Report, location: string | undefined): MemosByKind {
 }
 
 /**
- * Counts a run of `schema` for `json` that repeats earlier ones, and ends the validation past the limit. The first
+ * Counts a run of `schema` for `json` that repeats earlier ones, and ends the validation past the limit. Returns whether
+ * it counted; `storeResult` takes back a run that failed and built its details. The first
  * `FREE_REPEATS` for a value do not count: failed values repeat a few times each, so large invalid data would otherwise
  * reach the limit through its size.
  */
-function countRun(report: Report, schema: JsonSchemaInternal, json: unknown, location: string | undefined): void {
+function countRun(report: Report, schema: JsonSchemaInternal, json: unknown, location: string | undefined): boolean {
   const { run } = report;
   // `validate` returns at once for a spent report, so that is no run
   if (run.maxRepeatedChecks === Infinity || report.isSpent()) {
-    return;
+    return false;
   }
   const memos = memosAt(report, location);
   memos.runs ??= new Map<object, Map<unknown, number>>();
@@ -172,9 +175,13 @@ function countRun(report: Report, schema: JsonSchemaInternal, json: unknown, loc
   }
   const earlier = byJson.get(json) ?? 0;
   byJson.set(json, earlier + 1);
-  if (earlier > FREE_REPEATS && ++run.repeatedChecks > run.maxRepeatedChecks) {
+  if (earlier <= FREE_REPEATS) {
+    return false;
+  }
+  if (++run.repeatedChecks > run.maxRepeatedChecks) {
     report.throwRepeatedChecksExceeded();
   }
+  return true;
 }
 
 /**
@@ -220,9 +227,10 @@ export function reuseOrStart(
     }
     return undefined;
   }
-  countRun(report, schema, json, location);
+  const counted = countRun(report, schema, json, location);
   run.anchorReads ??= new Map();
   return {
+    counted,
     errors: report.errors.length,
     asyncTasks: report.asyncTasks.length,
     deferredTasks: deferredTaskCount(report),
@@ -279,6 +287,16 @@ function sameConditions(a: ResultMemoEntry, b: ResultMemoEntry): boolean {
  * `MAX_ENTRIES` sets of conditions, the oldest entry is dropped.
  */
 export function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
+  if (
+    start.counted &&
+    // a report that is full leaves further details out
+    (report.errors.length > start.errors || report.truncations > start.truncations) &&
+    report.detailMode !== 'validity' &&
+    report.run.limit !== Infinity
+  ) {
+    // the run was needed for its details, and the detail budget already limits those
+    report.run.repeatedChecks--;
+  }
   if (report.asyncTasks.length !== start.asyncTasks || deferredTaskCount(report) !== start.deferredTasks) {
     return;
   }
