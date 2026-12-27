@@ -1,9 +1,10 @@
 import type { JsonSchemaInternal } from '../json-schema-versions.js';
 import type { Report } from '../report.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
+import type { ResolvedAnchors } from './ref.js';
 
 import { getId } from '../json-schema.js';
-import { findOuterAnchor } from './ref.js';
+import { anchorsHold, replayAnchorReads, resolvedAnchorsSince, sameAnchors } from './ref.js';
 
 /** The result of validating one data value against one repeated subschema, with the state the result depends on. */
 interface ResultMemoEntry {
@@ -11,10 +12,10 @@ interface ResultMemoEntry {
   /** The meta-schema of the root schema, which decides the vocabularies of nodes that declare none. */
   readonly rootMeta: unknown;
   /**
-   * The anchor names the run resolved, each followed by the anchor the stacks at its start gave it. `undefined` when it
-   * resolved none: the result holds under any stacks.
+   * The anchor names the run resolved, with the anchors the stacks at its start gave them. `undefined` when it resolved
+   * none: the result holds under any stacks.
    */
-  readonly anchors: ReadonlyArray<string | JsonSchemaInternal | undefined> | undefined;
+  readonly anchors: ResolvedAnchors | undefined;
   readonly valid: boolean;
 }
 
@@ -39,14 +40,13 @@ type MemosByKind = Partial<Record<RunKind, ResultMemo>> & {
 };
 
 /**
- * The stored results of one validation, a memo for each kind of run. With a `customValidator` they are kept by data
- * location first, in `locations`, because the hook can read the path: the same value at two places is two calls.
+ * The stored results of one validation by data location, a memo for each kind of run. The location matters with a
+ * `customValidator` only, because the hook can read the path: the same value at two places is two calls. Without one,
+ * everything is under `''`.
  *
  * @internal
  */
-export interface StoredResults extends MemosByKind {
-  locations?: Map<string, MemosByKind>;
-}
+export type StoredResults = Map<string, MemosByKind>;
 
 /**
  * What a report held before a repeated node ran, to tell afterwards whether the run can be stored.
@@ -54,8 +54,6 @@ export interface StoredResults extends MemosByKind {
  * @internal
  */
 export interface RunStart {
-  /** Whether the run counts towards `maxRepeatedChecks`. */
-  counted: boolean;
   /** `ValidationRun.built` before the run. */
   built: number;
   errors: number;
@@ -63,8 +61,8 @@ export interface RunStart {
   deferredTasks: number;
   depthLeft: number;
   kind: RunKind;
-  /** The data location results are stored under; `undefined` without a `customValidator`. */
-  location: string | undefined;
+  /** The memos of the data location of the run. */
+  memos: MemosByKind;
   rootMeta: unknown;
   anchorReadCount: number;
   /** The node the run makes a dynamic scope only because it is the root of its report. */
@@ -107,15 +105,7 @@ function isUsable(
   ) {
     return false;
   }
-  const { anchors } = entry;
-  if (anchors !== undefined) {
-    for (let i = 0; i < anchors.length; i += 2) {
-      if (findOuterAnchor(report, anchors[i] as string, rootScope) !== anchors[i + 1]) {
-        return false;
-      }
-    }
-  }
-  return true;
+  return entry.anchors === undefined || anchorsHold(report, entry.anchors, rootScope);
 }
 
 /** The newest of the stored results that `report` can use. */
@@ -137,43 +127,21 @@ function findUsable(
   return undefined;
 }
 
-/** The memos of `location`, or those of the whole validation without one; created on first use. */
-function memosAt(report: Report, location: string | undefined): MemosByKind {
-  const { run } = report;
-  run.results ??= {};
-  const { results } = run;
-  if (location === undefined) {
-    return results;
-  }
-  results.locations ??= new Map<string, MemosByKind>();
-  const { locations } = results;
-  let memos = locations.get(location);
-  if (memos === undefined) {
-    memos = {};
-    locations.set(location, memos);
-  }
-  return memos;
-}
-
 /**
- * The rule of `maxRepeatedChecks`: a run of a node that repeats earlier ones for a value is charged, except for the
- * first `FREE_REPEATS`, because failed values repeat a few times each and large invalid data would otherwise reach the
- * limit through its size. Past the limit the validation ends. A charged run is refunded when it failed and its details
- * were built or left out, because the detail budget already limits those, unless `maxErrors` is `Infinity`.
- * Returns whether the run was charged.
+ * The rule of `maxRepeatedChecks`, applied when a run ends: a run of a node that repeats earlier ones for a value is
+ * counted, except for the first `FREE_REPEATS`, because failed values repeat a few times each and large invalid data
+ * would otherwise reach the limit through its size. Past the limit the validation ends.
+ *
+ * A repeat that failed and whose details were built or left out is not counted, because the detail budget limits those.
+ * That takes both a report that records details, as an error pushed by a `customValidator` builds none, and a finite
+ * `maxErrors`, without which there is no detail budget.
  */
-function chargeRepeat(
-  report: Report,
-  schema: JsonSchemaInternal,
-  json: unknown,
-  location: string | undefined
-): boolean {
+function countRepeat(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
   const { run } = report;
-  // `validate` returns at once for a spent report, so that is no run
-  if (run.maxRepeatedChecks === Infinity || report.isSpent()) {
-    return false;
+  if (run.maxRepeatedChecks === Infinity) {
+    return;
   }
-  const memos = memosAt(report, location);
+  const { memos } = start;
   memos.runs ??= new Map<object, Map<unknown, number>>();
   const { runs } = memos;
   let byJson = runs.get(schema);
@@ -184,30 +152,20 @@ function chargeRepeat(
   const earlier = byJson.get(json) ?? 0;
   byJson.set(json, earlier + 1);
   if (earlier <= FREE_REPEATS) {
-    return false;
+    return;
   }
-  if (++run.repeatedChecks > run.maxRepeatedChecks) {
-    report.throwRepeatedChecksExceeded();
+  // details of dropped branches alone do not make a run that passed one that failed
+  const failed =
+    report.truncations > start.truncations || (report.errors.length > start.errors && run.built > start.built);
+  if (failed && report.detailMode !== 'validity' && run.limit !== Infinity) {
+    return;
   }
-  return true;
-}
-
-function refundRepeat(report: Report, start: RunStart): void {
-  const truncated = report.truncations > start.truncations;
-  if (
-    start.counted &&
-    // details of dropped branches alone do not make a run that passed one that failed
-    (truncated || (report.errors.length > start.errors && report.run.built > start.built)) &&
-    report.detailMode !== 'validity' &&
-    report.run.limit !== Infinity
-  ) {
-    report.run.repeatedChecks--;
-  }
+  report.countRepeatedCheck();
 }
 
 /**
- * Applies an earlier result of `schema` for `json` to `report` and returns `undefined`. Without a usable one, counts the
- * run that follows towards `maxRepeatedChecks` and returns the state of `report` before it, for `finishRun`.
+ * Applies an earlier result of `schema` for `json` to `report` and returns `undefined`. Without a usable one, returns
+ * the state of `report` before the run that follows, for `finishRun`.
  *
  * The details that an earlier run built and dropped, as for a failed `anyOf` branch, are not built again and do not
  * count towards the detail budget of the validation.
@@ -230,35 +188,33 @@ export function reuseOrStart(
     report.rootSchema === undefined && !entered.__$resourceRoot && typeof getId(entered) !== 'string'
       ? entered
       : undefined;
-  const location =
-    typeof ctx.options.customValidator === 'function' ? JSON.stringify(report.getFullDataPath()) : undefined;
-  const memos = location === undefined ? run.results : run.results?.locations?.get(location);
-  const stored = memos?.[kind]?.get(schema)?.get(json);
+  const location = typeof ctx.options.customValidator === 'function' ? JSON.stringify(report.getFullDataPath()) : '';
+  run.results ??= new Map();
+  let memos = run.results.get(location);
+  if (memos === undefined) {
+    memos = {};
+    run.results.set(location, memos);
+  }
+  const stored = memos[kind]?.get(schema)?.get(json);
   const entry = stored === undefined ? undefined : findUsable(stored, report, json, rootMeta, rootScope);
   if (entry !== undefined) {
-    const { anchors } = entry;
-    if (anchors !== undefined) {
+    if (entry.anchors !== undefined) {
       // an enclosing run that gets stored depends on these names too
-      for (let i = 0; i < anchors.length; i += 2) {
-        report.recordAnchorRead(anchors[i] as string);
-      }
+      replayAnchorReads(report, entry.anchors);
     }
     if (!entry.valid) {
       report.addValidityFailure();
     }
     return undefined;
   }
-  const counted = chargeRepeat(report, schema, json, location);
-  run.anchorReads ??= new Map();
   return {
-    counted,
     built: run.built,
     errors: report.errors.length,
     asyncTasks: report.asyncTasks.length,
     deferredTasks: deferredTaskCount(report),
     depthLeft: report.dataDepthLeft,
     kind,
-    location,
+    memos,
     rootMeta,
     anchorReadCount: run.anchorReadCount,
     rootScope,
@@ -272,33 +228,9 @@ export function isRepeatedFor(schema: JsonSchemaInternal, json: unknown): boolea
   return mark !== undefined && (mark === 'all' || (typeof json === 'object' && json !== null));
 }
 
-/** The names resolved since `start`, with the anchor the stacks of `report`, as they were at `start`, give each. */
-function resolvedAnchors(report: Report, start: RunStart): ResultMemoEntry['anchors'] {
-  const { anchorReads, anchorReadCount } = report.run;
-  if (anchorReadCount === start.anchorReadCount) {
-    return undefined;
-  }
-  const anchors: Array<string | JsonSchemaInternal | undefined> = [];
-  for (const [name, readAt] of anchorReads!) {
-    if (readAt > start.anchorReadCount) {
-      anchors.push(name, findOuterAnchor(report, name, start.rootScope));
-    }
-  }
-  return anchors;
-}
-
 /** Whether both results depend on the same conditions, so that only one of them is needed. */
 function sameConditions(a: ResultMemoEntry, b: ResultMemoEntry): boolean {
-  if (a.depthLeft !== b.depthLeft || a.rootMeta !== b.rootMeta || a.anchors?.length !== b.anchors?.length) {
-    return false;
-  }
-  const length = a.anchors?.length ?? 0;
-  for (let i = 0; i < length; i++) {
-    if (a.anchors![i] !== b.anchors![i]) {
-      return false;
-    }
-  }
-  return true;
+  return a.depthLeft === b.depthLeft && a.rootMeta === b.rootMeta && sameAnchors(a.anchors, b.anchors);
 }
 
 /**
@@ -317,7 +249,7 @@ function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, 
   if (!storable) {
     return;
   }
-  const memos = memosAt(report, start.location);
+  const { memos } = start;
   let memo = memos[start.kind];
   if (memo === undefined) {
     memo = new Map();
@@ -331,7 +263,7 @@ function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, 
   const entry: ResultMemoEntry = {
     depthLeft: start.depthLeft,
     rootMeta: start.rootMeta,
-    anchors: resolvedAnchors(report, start),
+    anchors: resolvedAnchorsSince(report, start.anchorReadCount, start.rootScope),
     valid,
   };
   const stored = byJson.get(json);
@@ -353,8 +285,8 @@ function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, 
   }
 }
 
-/** Settles the repeat count of a run that began at `start` and stores its result. */
+/** Counts a run that began at `start` towards `maxRepeatedChecks` and stores its result. */
 export function finishRun(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
-  refundRepeat(report, start);
+  countRepeat(report, schema, json, start);
   storeResult(report, schema, json, start);
 }

@@ -187,23 +187,6 @@ export const isFormatAssertionVocabEnabled = (
 };
 
 // ---------------------------------------------------------------------------
-// Validation result caching
-// ---------------------------------------------------------------------------
-
-export function cacheValidationResult(report: Report, schema: unknown, json: unknown, passed: boolean): void {
-  let schemaMap = report.__validationResultCache.get(schema);
-  if (!schemaMap) {
-    schemaMap = new Map();
-    report.__validationResultCache.set(schema, schemaMap);
-  }
-  schemaMap.set(json, passed);
-}
-
-export function getCachedValidationResult(report: Report, schema: unknown, json: unknown): boolean | undefined {
-  return report.__validationResultCache.get(schema)?.get(json);
-}
-
-// ---------------------------------------------------------------------------
 // Async sub-report coordination
 // ---------------------------------------------------------------------------
 

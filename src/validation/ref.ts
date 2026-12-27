@@ -78,6 +78,76 @@ export function findOuterAnchor(
 }
 
 // ---------------------------------------------------------------------------
+// Anchors a result depends on
+// ---------------------------------------------------------------------------
+
+/** Anchor names that references resolved, each with the anchor the stacks outside the resolving run gave it. */
+export interface ResolvedAnchors {
+  readonly names: string[];
+  readonly targets: Array<JsonSchemaInternal | undefined>;
+}
+
+/**
+ * The names resolved since `anchorReadCount` had the given value, with their anchors under the current stacks of
+ * `report`; `undefined` when there are none.
+ * @param innermost - A scope to search after those on the stack.
+ */
+export function resolvedAnchorsSince(
+  report: Report,
+  anchorReadCount: number,
+  innermost?: JsonSchemaInternal
+): ResolvedAnchors | undefined {
+  const { run } = report;
+  if (run.anchorReadCount === anchorReadCount) {
+    return undefined;
+  }
+  const names: string[] = [];
+  const targets: Array<JsonSchemaInternal | undefined> = [];
+  for (const [name, readAt] of run.anchorReads!) {
+    if (readAt > anchorReadCount) {
+      names.push(name);
+      targets.push(findOuterAnchor(report, name, innermost));
+    }
+  }
+  return { names, targets };
+}
+
+/** Whether the current stacks of `report` give every name the same anchor as in `anchors`. */
+export function anchorsHold(report: Report, anchors: ResolvedAnchors, innermost?: JsonSchemaInternal): boolean {
+  const { names, targets } = anchors;
+  for (let i = 0; i < names.length; i++) {
+    if (findOuterAnchor(report, names[i], innermost) !== targets[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Records the names of `anchors` again, so that a run using an earlier outcome depends on them too. */
+export function replayAnchorReads(report: Report, anchors: ResolvedAnchors): void {
+  const { names } = anchors;
+  for (let i = 0; i < names.length; i++) {
+    report.recordAnchorRead(names[i]);
+  }
+}
+
+/** Whether both hold the same names with the same anchors. */
+export function sameAnchors(a: ResolvedAnchors | undefined, b: ResolvedAnchors | undefined): boolean {
+  if (a === undefined || b === undefined) {
+    return a === b;
+  }
+  if (a.names.length !== b.names.length) {
+    return false;
+  }
+  for (let i = 0; i < a.names.length; i++) {
+    if (a.names[i] !== b.names[i] || a.targets[i] !== b.targets[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // $recursiveRef resolution
 // ---------------------------------------------------------------------------
 

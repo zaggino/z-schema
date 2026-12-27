@@ -578,4 +578,41 @@ describe('definitions reached under different dynamic scopes', () => {
       'OBJECT_UNEVALUATED_PROPERTIES',
     ]);
   });
+
+  // `gen` has a property `foo` only where its anchor `x` accepts an object, which is under `O`.
+  it.each(['O', 'S', 'OS', 'SO', 'OSO', 'SOS'])(
+    'collects the evaluated properties of a definition checked under the scopes %s',
+    (order) => {
+      const resource = (name: string, type: string) => ({
+        $id: `http://e/${name}`,
+        $defs: { x: { $dynamicAnchor: 'x', type }, w1: at('gen'), w2: at('gen') },
+      });
+      const $defs: Record<string, unknown> = {
+        gen: {
+          $id: 'http://e/gen',
+          anyOf: [{ $dynamicRef: '#x', properties: { foo: true } }, true],
+          $defs: { d: { $dynamicAnchor: 'x' } },
+        },
+        O: resource('O', 'object'),
+        S: resource('S', 'string'),
+        p0: at('gen'),
+      };
+      for (let i = 1; i <= 8; i++) {
+        $defs[`p${i}`] = { allOf: [{ $ref: `#/$defs/p${i - 1}` }, { $ref: `#/$defs/p${i - 1}` }] };
+      }
+      const uses: Record<string, number> = {};
+      const schema = {
+        $id: 'http://e/root',
+        unevaluatedProperties: false,
+        allOf: Array.from(order, (name) => {
+          uses[name] = (uses[name] ?? 0) + 1;
+          return at(`${name}#/$defs/w${uses[name]}`);
+        }),
+        $defs,
+        properties: { never: { $ref: '#/$defs/p8' } },
+      };
+      const { validator } = counting('draft2020-12', true);
+      expect(validator.validate({ foo: 1 }, schema).valid).toBe(order.includes('O'));
+    }
+  );
 });

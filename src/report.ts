@@ -1,6 +1,7 @@
 import type { AsyncTask, TaskProcessFn, TaskResult } from './async-tasks.js';
 import type { ErrorCode, ErrorParam } from './errors.js';
 import type { JsonSchema, JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
+import type { BranchVerdicts } from './validation/branch-verdicts.js';
 import type { StoredResults } from './validation/result-reuse.js';
 import type { FormatResults } from './validation/settle-formats.js';
 import type { ValidateCallback, ValidateOptions } from './z-schema-base.js';
@@ -61,7 +62,7 @@ export interface ValidationRun {
   /**
    * The anchor names that references resolved against the dynamic scope or recursive anchor stacks, each with the value
    * `anchorReadCount` had at its last resolution: a run resolved the names with a value above the count at its start.
-   * Created by the first run whose result may be stored.
+   * Created by the first name a reference resolves in a schema with repeated subschemas.
    */
   anchorReads: Map<string, number> | undefined;
   anchorReadCount: number;
@@ -384,7 +385,7 @@ export class Report {
    * @internal
    */
   __$unevaluatedInstance: unknown = undefined;
-  __validationResultCache = new Map<unknown, Map<unknown, boolean>>();
+  __validationResultCache: BranchVerdicts = new Map();
   errors: SchemaErrorDetail[] = [];
   json?: unknown;
   path: Array<number | string> = [];
@@ -458,13 +459,16 @@ export class Report {
   }
 
   /**
-   * Ends the validation: repeated subschemas ran again for the same value more often than `maxRepeatedChecks` allows.
-   * The error has the shape of `throwDataDepthExceeded`.
+   * Counts one check that repeats earlier ones, and ends the validation past `maxRepeatedChecks`. The error has the shape
+   * of `throwDataDepthExceeded`.
    *
    * @internal
    */
-  throwRepeatedChecksExceeded(): never {
-    this.throwLimitExceeded('MAX_REPEATED_CHECKS_EXCEEDED', this.run.maxRepeatedChecks);
+  countRepeatedCheck(): void {
+    const { run } = this;
+    if (++run.repeatedChecks > run.maxRepeatedChecks) {
+      this.throwLimitExceeded('MAX_REPEATED_CHECKS_EXCEEDED', run.maxRepeatedChecks);
+    }
   }
 
   private throwLimitExceeded(code: ErrorCode, limit: number): never {
@@ -852,7 +856,10 @@ export class Report {
    */
   recordAnchorRead(name: string): void {
     const { run } = this;
-    run.anchorReads?.set(name, ++run.anchorReadCount);
+    if (run.reuses) {
+      run.anchorReads ??= new Map();
+      run.anchorReads.set(name, ++run.anchorReadCount);
+    }
   }
 
   addCustomError(

@@ -787,26 +787,14 @@ export function validate(
   const validationVocabularyEnabled = isValidationVocabularyEnabled(schema, report.rootSchema, ctx.options.version);
   let keys = validationVocabularyEnabled ? plan.keys : getVocabDisabledKeys(plan);
 
+  // With breakOnFirstError, a failed type check leaves nothing else to run for this node, the hook included
+  let typeFailed = false;
   // type checking first
   if (validationVocabularyEnabled && schema.type) {
     report.schemaPath.push('type');
     JsonValidators.type(ctx, report, schema, json);
     report.schemaPath.pop();
-    if (report.errors.length && ctx.options.breakOnFirstError) {
-      if (savedSchemaPath !== undefined) {
-        report.schemaPath = savedSchemaPath;
-      }
-      if (pushedRecursiveAnchor) {
-        recursiveAnchorStack.pop();
-      }
-      if (pushedDynamicScope) {
-        dynamicScopeStack.pop();
-      }
-      if (unevaluatedScoped) {
-        report.__$unevaluatedInstance = prevUnevaluatedInstance;
-      }
-      return false;
-    }
+    typeFailed = report.errors.length > 0 && ctx.options.breakOnFirstError === true;
   }
 
   // now iterate all the keys in schema and execute validation methods
@@ -815,7 +803,7 @@ export function validate(
   let deferredUnevaluatedKeys: Array<keyof JsonSchemaAll> | undefined;
   // Captured once; consumed (set to undefined) when chained after a deferred unevaluated* check.
   const configuredHook = typeof ctx.options.customValidator === 'function' ? ctx.options.customValidator : undefined;
-  let hook = report.run.callHook ? configuredHook : undefined;
+  let hook = report.run.callHook && !typeFailed ? configuredHook : undefined;
   const exactStop = ctx.options.breakOnFirstError && report.errors.length > 0;
   // A value over a size limit of the node skips the content checks and the child validation of the node. Not with a
   // customValidator: it may change the value while the node is validated, so the size comparison made before the
@@ -840,7 +828,7 @@ export function validate(
       overLimit = true;
     }
   }
-  if (exactStop) {
+  if (exactStop && !typeFailed) {
     runFirstKeyOnly(ctx, report, schema, json, validationVocabularyEnabled);
   }
   const loopEnd = exactStop ? 0 : keys.length;

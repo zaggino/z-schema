@@ -1,14 +1,17 @@
 import type { JsonSchemaInternal } from '../json-schema-versions.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
 import type { BuildState, Check, FastValidator } from './fast-shared.js';
+import type { ResolvedAnchors } from './ref.js';
 
+import { getId } from '../json-schema.js';
 import { Report } from '../report.js';
 import { DEFAULT_MAX_RECURSION_DEPTH } from '../utils/constants.js';
 import { compileSchemaRegex } from '../utils/schema-regex.js';
 import { isObject } from '../utils/what-is.js';
+import { getCachedValidationResult } from './branch-verdicts.js';
 import { deferToInterpreter, isLimited, unsupported } from './fast-shared.js';
-import { resolveDynamicRef, resolveRecursiveRef } from './ref.js';
-import { deferOrRunSync, getCachedValidationResult } from './shared.js';
+import { anchorsHold, replayAnchorReads, resolvedAnchorsSince, resolveDynamicRef, resolveRecursiveRef } from './ref.js';
+import { deferOrRunSync } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // collectEvaluated — unified traversal for unevaluatedItems / unevaluatedProperties
@@ -16,14 +19,23 @@ import { deferOrRunSync, getCachedValidationResult } from './shared.js';
 
 const NO_KEYS: readonly string[] = Object.freeze([]);
 
+/** A visit that depended on anchors, so it stands for later visits under the same anchors only. */
+interface AnchoredVisit {
+  readonly anchors: ResolvedAnchors;
+  readonly depthErrors: number;
+}
+
+/** The most visits kept for one node and depth, for different anchors; each further one is a repeated check. */
+const MAX_VISITS = 8;
+
+/** The number of depth errors a visit led to, or one entry for each set of anchors it was made under, oldest first. */
+type Visit = number | AnchoredVisit[];
+
 /** The state of one collection. A `contains` or branch check run during it starts its own. */
 interface Evaluation {
   readonly keys: Set<number | string>;
-  /**
-   * The visits of each repeated node: the number of depth errors a visit led to, by the depth it was made at. Created at
-   * the first such node.
-   */
-  visits: Map<object, Array<number | undefined>> | undefined;
+  /** The visits of each repeated node, by the depth they were made at. Created at the first such node. */
+  visits: Map<object, Array<Visit | undefined>> | undefined;
   /** The number of `COLLECT_EVALUATED_DEPTH_EXCEEDED` errors so far. Compiled collectors defer instead of counting. */
   depthErrors: number;
 }
@@ -31,11 +43,11 @@ interface Evaluation {
 const startEvaluation = (): Evaluation => ({ keys: new Set(), visits: undefined, depthErrors: 0 });
 
 /**
- * The visits of a repeated node so far. A second visit at the same depth finds the same keys and the same depth errors,
- * and a visit that returned `true` has ended the collection, so only its errors have to be repeated.
+ * The visits of a repeated node so far. A second visit at the same depth and under the same anchors finds the same keys
+ * and the same depth errors, and a visit that returned `true` has ended the collection, so only its errors have to be repeated.
  */
-function visitsOf(evaluation: Evaluation, node: object): Array<number | undefined> {
-  evaluation.visits ??= new Map<object, Array<number | undefined>>();
+function visitsOf(evaluation: Evaluation, node: object): Array<Visit | undefined> {
+  evaluation.visits ??= new Map<object, Array<Visit | undefined>>();
   let ofNode = evaluation.visits.get(node);
   if (ofNode === undefined) {
     ofNode = [];
@@ -174,18 +186,81 @@ function collectEvaluated(
     return false;
   }
   if (currentSchema.__$repeated === undefined) {
-    return collectFromNode(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
+    return report.run.reuses
+      ? collectInScope(ctx, report, currentSchema, json, dataKeys, evaluation, depth)
+      : collectFromNode(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
   }
   const visits = visitsOf(evaluation, currentSchema);
   const earlier = visits[depth];
   if (earlier !== undefined) {
-    // the depth grows by one per step, so every depth error names the first depth past the limit
-    repeatDepthErrors(report, evaluation, Math.floor(maxDepth) + 1, earlier);
-    return false;
+    const count = typeof earlier === 'number' ? earlier : replayVisit(report, earlier);
+    if (count !== undefined) {
+      // the depth grows by one per step, so every depth error names the first depth past the limit
+      repeatDepthErrors(report, evaluation, Math.floor(maxDepth) + 1, count);
+      return false;
+    }
   }
   const before = evaluation.depthErrors;
+  const { anchorReadCount } = report.run;
+  const all = collectInScope(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
+  const depthErrors = evaluation.depthErrors - before;
+  const anchors = resolvedAnchorsSince(report, anchorReadCount);
+  if (anchors === undefined) {
+    visits[depth] = depthErrors;
+  } else if (Array.isArray(earlier)) {
+    if (earlier.length === MAX_VISITS) {
+      report.countRepeatedCheck();
+      earlier.shift();
+    }
+    earlier.push({ anchors, depthErrors });
+  } else {
+    visits[depth] = [{ anchors, depthErrors }];
+  }
+  return all;
+}
+
+/** The depth errors of the visit made under the current anchors; `undefined` when there was none. */
+function replayVisit(report: Report, visits: AnchoredVisit[]): number | undefined {
+  for (let i = 0; i < visits.length; i++) {
+    const { anchors, depthErrors } = visits[i];
+    if (anchorsHold(report, anchors)) {
+      replayAnchorReads(report, anchors);
+      return depthErrors;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * {@link collectFromNode} with the dynamic scope and recursive anchor of the node entered, as `validate` enters them, so
+ * references below it and the branch verdicts read there resolve as they did during validation.
+ */
+function collectInScope(
+  ctx: ZSchemaBase,
+  report: Report,
+  currentSchema: JsonSchemaInternal,
+  json: unknown,
+  dataKeys: string[] | undefined,
+  evaluation: Evaluation,
+  depth: number
+): boolean {
+  const scopes = report.__$dynamicScopeStack;
+  const scope = currentSchema.__$resourceRoot || (typeof getId(currentSchema) === 'string' ? currentSchema : undefined);
+  const pushedScope = scope !== undefined && scopes.at(-1) !== scope;
+  if (pushedScope) {
+    scopes.push(scope);
+  }
+  const pushedAnchor = currentSchema.$recursiveAnchor === true;
+  if (pushedAnchor) {
+    report.__$recursiveAnchorStack.push(currentSchema);
+  }
   const all = collectFromNode(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
-  visits[depth] = evaluation.depthErrors - before;
+  if (pushedAnchor) {
+    report.__$recursiveAnchorStack.pop();
+  }
+  if (pushedScope) {
+    scopes.pop();
+  }
   return all;
 }
 
