@@ -18,6 +18,9 @@ interface ResultMemoEntry {
   readonly valid: boolean;
 }
 
+/** How often a node may run again for one value before the repeats count towards `maxRepeatedChecks`. */
+const FREE_REPEATS = 16;
+
 /** The most results kept for one node and value, for different conditions. */
 const MAX_ENTRIES = 8;
 
@@ -30,7 +33,10 @@ type ResultMemo = Map<object, Map<unknown, ResultMemoEntry | ResultMemoEntry[]>>
  */
 type RunKind = 'full' | 'unevaluated' | 'stopped';
 
-type MemosByKind = Partial<Record<RunKind, ResultMemo>>;
+type MemosByKind = Partial<Record<RunKind, ResultMemo>> & {
+  /** By schema node and then by data value, the number of runs of any kind, whether or not a result was stored. */
+  runs?: Map<object, Map<unknown, number>>;
+};
 
 /**
  * The stored results of one validation, a memo for each kind of run. With a `customValidator` they are kept by data
@@ -127,9 +133,53 @@ function findUsable(
   return undefined;
 }
 
+/** The memos of `location`, or those of the whole validation without one; created on first use. */
+function memosAt(report: Report, location: string | undefined): MemosByKind {
+  const { run } = report;
+  run.results ??= {};
+  const { results } = run;
+  if (location === undefined) {
+    return results;
+  }
+  results.locations ??= new Map<string, MemosByKind>();
+  const { locations } = results;
+  let memos = locations.get(location);
+  if (memos === undefined) {
+    memos = {};
+    locations.set(location, memos);
+  }
+  return memos;
+}
+
 /**
- * Applies an earlier result of `schema` for `json` to `report` and returns `undefined`. Without a usable one, returns the
- * state of `report` before the run, for `storeResult`.
+ * Counts a run of `schema` for `json` that repeats earlier ones, and ends the validation past the limit. The first
+ * `FREE_REPEATS` for a value do not count: failed values repeat a few times each, so large invalid data would otherwise
+ * reach the limit through its size.
+ */
+function countRun(report: Report, schema: JsonSchemaInternal, json: unknown, location: string | undefined): void {
+  const { run } = report;
+  // `validate` returns at once for a spent report, so that is no run
+  if (run.maxRepeatedChecks === Infinity || report.isSpent()) {
+    return;
+  }
+  const memos = memosAt(report, location);
+  memos.runs ??= new Map<object, Map<unknown, number>>();
+  const { runs } = memos;
+  let byJson = runs.get(schema);
+  if (byJson === undefined) {
+    byJson = new Map();
+    runs.set(schema, byJson);
+  }
+  const earlier = byJson.get(json) ?? 0;
+  byJson.set(json, earlier + 1);
+  if (earlier > FREE_REPEATS && ++run.repeatedChecks > run.maxRepeatedChecks) {
+    report.throwRepeatedChecksExceeded();
+  }
+}
+
+/**
+ * Applies an earlier result of `schema` for `json` to `report` and returns `undefined`. Without a usable one, counts the
+ * run that follows towards `maxRepeatedChecks` and returns the state of `report` before it, for `storeResult`.
  *
  * The details that an earlier run built and dropped, as for a failed `anyOf` branch, are not built again and do not
  * count towards the detail budget of the validation.
@@ -170,6 +220,7 @@ export function reuseOrStart(
     }
     return undefined;
   }
+  countRun(report, schema, json, location);
   run.anchorReads ??= new Map();
   return {
     errors: report.errors.length,
@@ -236,19 +287,7 @@ export function storeResult(report: Report, schema: JsonSchemaInternal, json: un
   if (!storable) {
     return;
   }
-  const { run } = report;
-  run.results ??= {};
-  let memos: MemosByKind = run.results;
-  if (start.location !== undefined) {
-    run.results.locations ??= new Map();
-    const { locations } = run.results;
-    let atLocation = locations.get(start.location);
-    if (atLocation === undefined) {
-      atLocation = {};
-      locations.set(start.location, atLocation);
-    }
-    memos = atLocation;
-  }
+  const memos = memosAt(report, start.location);
   let memo = memos[start.kind];
   if (memo === undefined) {
     memo = new Map();

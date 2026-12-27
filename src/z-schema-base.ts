@@ -25,7 +25,13 @@ import { copyProp } from './utils/properties.js';
 import { getRemotePath } from './utils/uri.js';
 import { isObject, whatIs } from './utils/what-is.js';
 import { isModernDraft } from './validation/shared.js';
-import { defaultOptions, normalizeOptions, resolveMaxDataDepth, resolveMaxErrors } from './z-schema-options.js';
+import {
+  defaultOptions,
+  normalizeOptions,
+  resolveMaxDataDepth,
+  resolveMaxErrors,
+  resolveMaxRepeatedChecks,
+} from './z-schema-options.js';
 
 export interface ValidateOptions {
   schemaPath?: string;
@@ -60,7 +66,8 @@ function validateSettlingFormats(
   schema: JsonSchemaInternal,
   json: unknown,
   maxErrors: number,
-  maxDataDepth: number
+  maxDataDepth: number,
+  maxRepeatedChecks: number
 ): void {
   const formats: FormatResults = { self: ctx, results: new Map(), pending: [] };
   let passCtx = ctx;
@@ -81,7 +88,7 @@ function validateSettlingFormats(
       report.errorCount = 0;
       report.truncations = 0;
       report.__validationResultCache = new Map();
-      report.startDataValidation(maxErrors, maxDataDepth);
+      report.startDataValidation(maxErrors, maxDataDepth, maxRepeatedChecks);
       report.run.formats = formats;
       const { validateOptions } = passCtx;
       passCtx.validateOptions = report.validateOptions;
@@ -311,11 +318,12 @@ export class ZSchemaBase {
       // point (data validation runs only when the schema phase found none), which is what `errorCount` relies on.
       const maxErrors = resolveMaxErrors(this.options.maxErrors);
       const maxDataDepth = resolveMaxDataDepth(this.options.maxDataDepth);
+      const maxRepeatedChecks = resolveMaxRepeatedChecks(this.options.maxRepeatedChecks);
       markRepeatedNodes(_schema, !isModernDraft(this.options.version));
       if (_schema.__$hasRepeated && (this.getRegisteredFormats().length > 0 || getRegisteredFormats().length > 0)) {
-        validateSettlingFormats(this, report, _schema, json, maxErrors, maxDataDepth);
+        validateSettlingFormats(this, report, _schema, json, maxErrors, maxDataDepth, maxRepeatedChecks);
       } else {
-        report.startDataValidation(maxErrors, maxDataDepth);
+        report.startDataValidation(maxErrors, maxDataDepth, maxRepeatedChecks);
         validateJson(this, report, _schema, json);
       }
       if (!callback) {

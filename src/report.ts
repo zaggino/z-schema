@@ -51,6 +51,10 @@ export interface ValidationRun {
   built: number;
   /** The most error details the validation may build: `maxErrors` times `ERROR_BUILD_FACTOR`. */
   limit: number;
+  /** How often repeated subschemas have run again for the same value, without the free repeats of each value. */
+  repeatedChecks: number;
+  /** The most `repeatedChecks` allowed (`maxRepeatedChecks`). */
+  maxRepeatedChecks: number;
   /** Results of repeated subschemas; created on first use. */
   results: StoredResults | undefined;
   /**
@@ -344,9 +348,11 @@ function areParamsSafe(params: ErrorParam[]): boolean {
   return true;
 }
 
-const newRun = (limit: number): ValidationRun => ({
+const newRun = (limit: number, maxRepeatedChecks: number): ValidationRun => ({
   built: 0,
   limit,
+  repeatedChecks: 0,
+  maxRepeatedChecks,
   results: undefined,
   anchorReads: undefined,
   anchorReadCount: 0,
@@ -442,7 +448,20 @@ export class Report {
    * @internal
    */
   throwDataDepthExceeded(): never {
-    const limit = resolveMaxDataDepth(this.options.maxDataDepth);
+    this.throwLimitExceeded('MAX_DATA_DEPTH_EXCEEDED', resolveMaxDataDepth(this.options.maxDataDepth));
+  }
+
+  /**
+   * Ends the validation: repeated subschemas ran again for the same value more often than `maxRepeatedChecks` allows.
+   * The error has the shape of `throwDataDepthExceeded`.
+   *
+   * @internal
+   */
+  throwRepeatedChecksExceeded(): never {
+    this.throwLimitExceeded('MAX_REPEATED_CHECKS_EXCEEDED', this.run.maxRepeatedChecks);
+  }
+
+  private throwLimitExceeded(code: ErrorCode, limit: number): never {
     let path = this.path.slice();
     let schemaPath = this.schemaPath.slice();
     for (let parent = this.parentReport; parent !== undefined; parent = parent.parentReport) {
@@ -450,9 +469,9 @@ export class Report {
       schemaPath = parent.schemaPath.concat(schemaPath);
     }
     const detail = {
-      code: 'MAX_DATA_DEPTH_EXCEEDED',
+      code,
       params: [limit],
-      message: Errors.MAX_DATA_DEPTH_EXCEEDED.replace('{0}', String(limit)),
+      message: Errors[code].replace('{0}', String(limit)),
       path: this.options.reportPathAsArray === true ? path : pathToString(path),
       schemaPath,
       [jsonSymbol]: this.getJson(),
@@ -501,12 +520,13 @@ export class Report {
    *
    * @param maxErrors - The resolved `maxErrors` option.
    * @param maxDataDepth - The resolved `maxDataDepth` option.
+   * @param maxRepeatedChecks - The resolved `maxRepeatedChecks` option.
    * @internal
    */
-  startDataValidation(maxErrors: number, maxDataDepth: number): void {
+  startDataValidation(maxErrors: number, maxDataDepth: number, maxRepeatedChecks: number): void {
     this.errorLimit = maxErrors;
     this.dataDepthLeft = maxDataDepth;
-    this.run = newRun(maxErrors * ERROR_BUILD_FACTOR);
+    this.run = newRun(maxErrors * ERROR_BUILD_FACTOR, maxRepeatedChecks);
   }
 
   /**
@@ -564,7 +584,7 @@ export class Report {
       this.__$recursiveAnchorStack = [];
       this.__$dynamicScopeStack = [];
       this.__validationResultCache = new Map();
-      this.run = newRun(Infinity);
+      this.run = newRun(Infinity, Infinity);
     }
   }
 

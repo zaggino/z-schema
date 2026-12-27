@@ -1,0 +1,179 @@
+import type { ValidateError } from '../../src/errors.ts';
+import type { JsonSchema } from '../../src/json-schema-versions.ts';
+import type { Report } from '../../src/report.ts';
+import type { ZSchemaOptions } from '../../src/z-schema-options.ts';
+
+import { ZSchema } from '../../src/z-schema.ts';
+
+const CODE = 'MAX_REPEATED_CHECKS_EXCEEDED';
+
+// The first 16 repeats for a value are free, so 18 references to the value under `a` count one.
+const manyWays = (node: object = {}, ways = 18) => {
+  const a = { $ref: '#/$defs/node' };
+  const others = Array.from({ length: ways - 1 }, () => ({ properties: { a } }));
+  return {
+    $defs: { node: { ...node, type: 'object', properties: { a }, allOf: others } },
+    $ref: '#/$defs/node',
+  };
+};
+
+// `b` is missing at both levels. A failed result is not kept here, so every reference checks the inner object again.
+const ONE_REPEAT = manyWays({ required: ['b'] });
+const DATA = { a: {} };
+
+// Every level moves its own dynamic anchor, so no path can use the result of another.
+const anchorPerLevel = (levels: number): JsonSchema => {
+  const names = Array.from({ length: levels }, (_, i) => `x${i + 1}`);
+  const defs: Record<string, object> = {
+    leaf: {
+      $id: 'http://e/leaf',
+      allOf: names.map((k) => ({ $dynamicRef: `#${k}` })),
+      $defs: Object.fromEntries(names.map((k) => [k, { $dynamicAnchor: k, type: 'string' }])),
+    },
+    a0: { $ref: 'http://e/leaf' },
+  };
+  for (let i = 1; i <= levels; i++) {
+    defs[`b${i}`] = {
+      $id: `http://e/r${i}`,
+      $ref: `http://e/root#/$defs/a${i - 1}`,
+      $defs: { t: { $dynamicAnchor: `x${i}`, type: 'string', minLength: 1 } },
+    };
+    defs[`a${i}`] = { allOf: [{ $ref: `http://e/root#/$defs/a${i - 1}` }, { $ref: `http://e/r${i}` }] };
+  }
+  return { $id: 'http://e/root', $defs: defs, $ref: `#/$defs/a${levels}` };
+};
+
+const codes = (err: ValidateError | undefined) => err?.details?.map((d) => d.code);
+
+const thrown = (run: () => unknown): ValidateError => {
+  try {
+    run();
+  } catch (error) {
+    return error as ValidateError;
+  }
+  throw new Error('nothing was thrown');
+};
+
+const queueTask = (report: Report) => {
+  report.addAsyncTaskWithPath(
+    (done: (result: unknown) => void) => setTimeout(done, 0, true),
+    [],
+    () => {}
+  );
+};
+
+/** The error of an async validation, which runs through the callback path. */
+const asyncError = async (options: ZSchemaOptions, data: unknown, schema: JsonSchema) => {
+  const result = await ZSchema.create({ ...options, async: true, safe: true }).validate(data, schema);
+  return result.err;
+};
+
+const run = (maxRepeatedChecks: number) =>
+  asyncError({ maxRepeatedChecks, customValidator: queueTask }, DATA, manyWays());
+
+describe('maxRepeatedChecks', () => {
+  it('allows as many repeats as the limit and ends the validation at one more', () => {
+    const at = ZSchema.create({ safe: true, maxRepeatedChecks: 1 }).validate(DATA, ONE_REPEAT);
+    expect(codes(at.err)).not.toContain(CODE);
+
+    const over = ZSchema.create({ safe: true, maxRepeatedChecks: 0 }).validate(DATA, ONE_REPEAT);
+    expect(over.valid).toBe(false);
+    expect(over.err?.details).toHaveLength(1);
+    expect(over.err?.details?.[0]).toMatchObject({
+      code: CODE,
+      params: [0],
+      message: 'More subschemas were checked again for the same value than the maxRepeatedChecks limit (0) allows.',
+      path: '#/a',
+    });
+  });
+
+  it('reports the limit to throwing, promise and safe async callers', async () => {
+    const options = { maxRepeatedChecks: 0 };
+    expect(codes(thrown(() => ZSchema.create(options).validate(DATA, ONE_REPEAT)))).toEqual([CODE]);
+    expect(codes(await asyncError(options, DATA, ONE_REPEAT))).toEqual([CODE]);
+    await expect(ZSchema.create({ ...options, async: true }).validate(DATA, ONE_REPEAT)).rejects.toMatchObject({
+      details: [{ code: CODE }],
+    });
+  });
+
+  it('reports the limit reached after an async decision', async () => {
+    const options: ZSchemaOptions = {
+      maxRepeatedChecks: 0,
+      customValidator: (report, schema) => {
+        if ((schema as { title?: string }).title === 'condition') {
+          queueTask(report);
+        }
+      },
+    };
+    const { $defs, $ref } = ONE_REPEAT;
+    // oxlint-disable-next-line unicorn/no-thenable -- a JSON Schema keyword
+    const schema = { $defs, if: { title: 'condition' }, then: { $ref } };
+    expect(codes(await asyncError(options, DATA, schema))).toEqual([CODE]);
+  });
+
+  it('counts the runs that a customValidator with async tasks leaves without a result', async () => {
+    expect(await run(1)).toBeUndefined();
+    expect(codes(await run(0))).toEqual([CODE]);
+  });
+
+  it('ends a validation whose customValidator gives an async format a new value on every call', async () => {
+    let calls = 0;
+    const data = { a: { w: 'w', v: 'x' } };
+    const options: ZSchemaOptions = {
+      maxRepeatedChecks: 0,
+      // oxlint-disable-next-line require-await -- an async format is what is under test
+      customFormats: { later: async () => true },
+      // `w` comes before `v`, so each check of `v` sees a value that has not been settled
+      customValidator: () => {
+        data.a.v = `x${++calls}`;
+      },
+    };
+    const schema = manyWays();
+    Object.assign(schema.$defs.node.properties, { w: { type: 'string' }, v: { type: 'string', format: 'later' } });
+    expect(codes(await asyncError(options, data, schema))).toEqual([CODE]);
+  });
+
+  it('ends a validation in which no path can use the result of another, unless the limit is Infinity', () => {
+    const schema = anchorPerLevel(8);
+    const limited = ZSchema.create({ safe: true, maxRepeatedChecks: 20 }).validate('x', schema);
+    expect(codes(limited.err)).toEqual([CODE]);
+    expect(ZSchema.create({ safe: true, maxRepeatedChecks: Infinity }).validate('x', schema).valid).toBe(true);
+  });
+
+  it('leaves room for large invalid data, whose values repeat a few times each', () => {
+    const items = { $ref: '#/$defs/node' };
+    const schema = {
+      $defs: { node: { type: ['array', 'number'], items, allOf: [{ items }, { items }] } },
+      items,
+    };
+    const data = Array.from({ length: 200 }, () => ['x']);
+    const { err } = ZSchema.create({ safe: true, maxErrors: Infinity, maxRepeatedChecks: 0 }).validate(data, schema);
+    expect(new Set(codes(err))).toEqual(new Set(['INVALID_TYPE']));
+  });
+
+  it('does not count reused results, so a long array stays below the default', () => {
+    const items = { $ref: '#' };
+    const schema = { type: ['array', 'object'], items, allOf: [{ items }, { items }] };
+    const data = Array.from({ length: 100_000 }, () => ({}));
+    expect(ZSchema.create({ safe: true }).validate(data, schema).valid).toBe(true);
+  });
+
+  it.each([
+    [undefined, 100_000],
+    [Number.NaN, 100_000],
+    ['5', 100_000],
+    [-3, 0],
+    [2.9, 2],
+    [Infinity, Infinity],
+  ])('reads the value %s as %s', (value, limit) => {
+    const validator = ZSchema.create({ maxRepeatedChecks: value as number });
+    expect(validator.options.maxRepeatedChecks).toBe(limit);
+  });
+
+  it('reads an option changed on a live validator', () => {
+    const validator = ZSchema.create({ safe: true });
+    expect(codes(validator.validate(DATA, ONE_REPEAT).err)).not.toContain(CODE);
+    validator.options.maxRepeatedChecks = 0.5;
+    expect(codes(validator.validate(DATA, ONE_REPEAT).err)).toEqual([CODE]);
+  });
+});

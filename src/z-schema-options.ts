@@ -11,12 +11,13 @@ import {
   DEFAULT_MAX_DATA_DEPTH,
   DEFAULT_MAX_ERRORS,
   DEFAULT_MAX_RECURSION_DEPTH,
+  DEFAULT_MAX_REPEATED_CHECKS,
   MAX_ASYNC_TIMEOUT,
   NO_DATA_DEPTH_LIMIT,
 } from './utils/constants.js';
 import { createDict } from './utils/properties.js';
 
-export { DEFAULT_MAX_DATA_DEPTH, DEFAULT_MAX_RECURSION_DEPTH, MAX_ASYNC_TIMEOUT };
+export { DEFAULT_MAX_DATA_DEPTH, DEFAULT_MAX_RECURSION_DEPTH, DEFAULT_MAX_REPEATED_CHECKS, MAX_ASYNC_TIMEOUT };
 
 export interface ZSchemaOptions {
   version?: JsonSchemaVersion | 'none';
@@ -77,6 +78,17 @@ export interface ZSchemaOptions {
    * `maxRecursionDepth`.
    */
   maxDataDepth?: number;
+  /**
+   * How often one `validate()` call may check a subschema again for a value it has already checked it against.
+   * Default 100000. It counts the subschemas that many paths of a schema lead to, when an earlier result cannot be
+   * reused. The first 16 repeats of a subschema for one value are free, so the size of the data does not use up the
+   * limit. With a `customValidator`, a value means a value at its data location. Past the limit the call throws a
+   * `ValidateError` with exactly one detail, code `MAX_REPEATED_CHECKS_EXCEEDED` and `params: [limit]`. `Infinity`
+   * turns the limit off. `0` allows only the free repeats; a negative number means 0, a fraction is rounded down, and a value that
+   * is not a number (or is `NaN`) means the default. Applies to data validation only, not to schema compilation or
+   * schema validation.
+   */
+  maxRepeatedChecks?: number;
   /**
    * Whether a value that exceeds a size limit of a schema node skips the content checks of that node. Default `true`.
    * A string longer than `maxLength` skips `pattern`, `format`, `contentEncoding` and `contentMediaType`; an array
@@ -164,6 +176,8 @@ export const defaultOptions: ZSchemaOptions = {
   maxErrors: DEFAULT_MAX_ERRORS,
   // maximum nesting depth of the validated data
   maxDataDepth: DEFAULT_MAX_DATA_DEPTH,
+  // maximum number of times one validation checks a subschema again for the same value
+  maxRepeatedChecks: DEFAULT_MAX_REPEATED_CHECKS,
   // size limits of a node skip the content checks of an over-limit value
   sizeLimitsFirst: true,
 } satisfies EveryOption;
@@ -191,6 +205,17 @@ export function resolveMaxDataDepth(value: unknown): number {
   }
   if (value >= NO_DATA_DEPTH_LIMIT) {
     return NO_DATA_DEPTH_LIMIT;
+  }
+  return value < 0 ? 0 : Math.floor(value);
+}
+
+/**
+ * The limit to use for a `maxRepeatedChecks` value: a number is rounded down (`Infinity` stays) and a negative one
+ * becomes 0; anything that is not a number (or is `NaN`) becomes the default.
+ */
+export function resolveMaxRepeatedChecks(value: unknown): number {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return DEFAULT_MAX_REPEATED_CHECKS;
   }
   return value < 0 ? 0 : Math.floor(value);
 }
@@ -246,6 +271,8 @@ export const normalizeOptions = (options?: ZSchemaOptions) => {
   // The reported limit is the resolved one; `Infinity` stays `Infinity`.
   const dataDepth = resolveMaxDataDepth(normalized.maxDataDepth);
   normalized.maxDataDepth = dataDepth === NO_DATA_DEPTH_LIMIT ? Infinity : dataDepth;
+
+  normalized.maxRepeatedChecks = resolveMaxRepeatedChecks(normalized.maxRepeatedChecks);
 
   if (normalized.strictMode === true) {
     normalized.forceAdditional = true;
