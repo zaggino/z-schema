@@ -1,7 +1,7 @@
 import type { AsyncTask, TaskProcessFn, TaskResult } from './async-tasks.js';
 import type { ErrorCode, ErrorParam } from './errors.js';
 import type { JsonSchema, JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
-import type { ResultMemoEntry } from './validation/result-reuse.js';
+import type { StoredResults } from './validation/result-reuse.js';
 import type { ValidateCallback, ValidateOptions } from './z-schema-base.js';
 import type { ZSchemaOptions } from './z-schema-options.js';
 
@@ -36,8 +36,8 @@ export interface ValidationRun {
   built: number;
   /** The most error details the validation may build: `maxErrors` times `ERROR_BUILD_FACTOR`. */
   limit: number;
-  /** Results of repeated recursive subschemas, by schema node and then by data object; created on first use. */
-  resultMemo: Map<object, Map<object, ResultMemoEntry>> | undefined;
+  /** Results of repeated subschemas; created on first use. */
+  results: StoredResults | undefined;
   /**
    * Counts every point where a result can depend on the dynamic scope or recursive anchor stacks: resolving a
    * `$recursiveRef` or `$dynamicRef`, collecting annotations for `unevaluated*`, and reusing a result that depends on
@@ -324,6 +324,13 @@ function areParamsSafe(params: ErrorParam[]): boolean {
   return true;
 }
 
+const newRun = (limit: number): ValidationRun => ({
+  built: 0,
+  limit,
+  stackReads: 0,
+  results: undefined,
+});
+
 export class Report {
   asyncTasks: AsyncTask[] = [];
   /**
@@ -456,7 +463,7 @@ export class Report {
   startDataValidation(maxErrors: number, maxDataDepth: number): void {
     this.errorLimit = maxErrors;
     this.dataDepthLeft = maxDataDepth;
-    this.run = { built: 0, limit: maxErrors * ERROR_BUILD_FACTOR, stackReads: 0, resultMemo: undefined };
+    this.run = newRun(maxErrors * ERROR_BUILD_FACTOR);
   }
 
   /**
@@ -466,7 +473,7 @@ export class Report {
    * @internal
    */
   endRun(): void {
-    this.run.resultMemo = undefined;
+    this.run.results = undefined;
   }
 
   /**
@@ -508,7 +515,7 @@ export class Report {
       this.__$recursiveAnchorStack = [];
       this.__$dynamicScopeStack = [];
       this.__validationResultCache = new Map();
-      this.run = { built: 0, limit: Infinity, stackReads: 0, resultMemo: undefined };
+      this.run = newRun(Infinity);
     }
   }
 

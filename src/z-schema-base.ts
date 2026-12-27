@@ -17,13 +17,14 @@ import { validate as validateJson } from './json-validation.js';
 import { Report } from './report.js';
 import { prepareRemoteSchema, SchemaCache } from './schema-cache.js';
 import { SchemaCompiler } from './schema-compiler.js';
-import { markRepeatedRecursiveNodes } from './schema-graph.js';
+import { markRepeatedNodes } from './schema-graph.js';
 import { SchemaValidator } from './schema-validator.js';
 import { deepClone } from './utils/clone.js';
 import { sortedKeys } from './utils/json.js';
 import { copyProp } from './utils/properties.js';
 import { getRemotePath } from './utils/uri.js';
 import { isObject, whatIs } from './utils/what-is.js';
+import { isModernDraft } from './validation/shared.js';
 import { defaultOptions, normalizeOptions, resolveMaxDataDepth, resolveMaxErrors } from './z-schema-options.js';
 
 export interface ValidateOptions {
@@ -235,7 +236,7 @@ export class ZSchemaBase {
         resolveMaxErrors(this.options.maxErrors),
         resolveMaxDataDepth(this.options.maxDataDepth)
       );
-      markRepeatedRecursiveNodes(_schema);
+      markRepeatedNodes(_schema, !isModernDraft(this.options.version));
       validateJson(this, report, _schema, json);
       if (!callback) {
         // With a callback, `processAsyncTasks` ends the run once the tasks have settled. A throw needs no release:

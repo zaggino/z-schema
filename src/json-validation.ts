@@ -1,5 +1,6 @@
 import type { JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
 import type { Report } from './report.js';
+import type { RunStart } from './validation/result-reuse.js';
 import type { JsonValidatorFn } from './validation/shared.js';
 import type { SizeLimit, SizeLimitFlags } from './validation/size-limits.js';
 import type { ZSchemaBase } from './z-schema-base.js';
@@ -47,8 +48,8 @@ import {
   propertyNamesValidator,
   requiredValidator,
 } from './validation/object.js';
-import { resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
-import { canReuse, captureStart, findReusable, storeResult } from './validation/result-reuse.js';
+import { isResolvedLegacyTarget, resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
+import { canReuse, isRepeatedFor, reuseOrStart, storeResult } from './validation/result-reuse.js';
 import {
   deferUntilAsyncTasksComplete,
   runAfterPending,
@@ -611,26 +612,17 @@ function runCustomValidator(
 }
 
 /**
- * Validates `json` against a schema node that several branches of a recursive schema can reach, reusing the result
- * of an earlier run of the same node on the same object (see `result-reuse.ts` for what a result depends on).
+ * Validates `json` against a schema node that several branches of the schema can reach, reusing the result
+ * of an earlier run of the same node on the same value (see `result-reuse.ts` for what a result depends on).
  */
-function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: object): boolean {
-  if (!canReuse(ctx, report)) {
+function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown): boolean {
+  if (!canReuse(ctx)) {
     return validate(ctx, report, schema, json, false);
   }
-  const entry = findReusable(report, schema, json);
-  if (entry !== undefined) {
-    if (entry.stackDependent) {
-      // an enclosing run that gets stored depends on the stacks too
-      report.run.stackReads++;
-    }
-    if (entry.valid) {
-      return true;
-    }
-    report.addValidityFailure();
-    return false;
+  const start = reuseOrStart(ctx, report, schema, json, schema);
+  if (start === undefined) {
+    return report.errors.length === 0;
   }
-  const start = captureStart(report, schema, json);
   const result = validate(ctx, report, schema, json, false);
   storeResult(report, schema, json, start);
   return result;
@@ -674,8 +666,7 @@ export function validate(
     return false;
   }
 
-  // The data type is tested first: most nodes validate primitives, and the mark is absent on most schema objects.
-  if (reuse && typeof json === 'object' && json !== null && schema.__$repeated === true) {
+  if (reuse && isRepeatedFor(schema, json)) {
     return validateRepeated(ctx, report, schema, json);
   }
 
@@ -684,6 +675,26 @@ export function validate(
   if (plan.empty) {
     return true;
   }
+
+  // Legacy drafts move to the `$ref` target below without calling `validate` for it, so its result is looked up here and
+  // stored at the end. Going through `validateRepeated` would add two stack frames per data level.
+  let legacyTarget: ReturnType<typeof walkLegacyRef>;
+  let targetStart: RunStart | undefined;
+  if (schema.$ref !== undefined && !isModernDraft(ctx.options.version)) {
+    legacyTarget = walkLegacyRef(schema);
+    if (
+      legacyTarget !== schema &&
+      isResolvedLegacyTarget(legacyTarget) &&
+      isRepeatedFor(legacyTarget, json) &&
+      canReuse(ctx)
+    ) {
+      targetStart = reuseOrStart(ctx, report, legacyTarget, json, schema);
+      if (targetStart === undefined) {
+        return report.errors.length === 0;
+      }
+    }
+  }
+
   const asyncTasksBefore = report.asyncTasks.length;
   // While this node is traversed, a lone `if` at this same instance must record its annotation.
   // Child instances get their own value, so the scope is keyed by instance identity.
@@ -730,12 +741,11 @@ export function validate(
         report.addError('REF_UNRESOLVED', [schema.$ref], undefined, schema);
       }
     } else {
-      const target = walkLegacyRef(schema);
-      if (target === undefined) {
+      if (legacyTarget === undefined) {
         throw new Error('Circular dependency by $ref references!');
       }
-      if (target !== schema) {
-        schema = target as JsonSchemaInternal;
+      if (legacyTarget !== schema) {
+        schema = legacyTarget as JsonSchemaInternal;
         plan = planFor(ctx, schema);
       }
       if (schema.$ref && !schema.__$refResolved) {
@@ -921,6 +931,10 @@ export function validate(
   // we don't need the root pointer anymore
   if (isRoot) {
     report.rootSchema = undefined;
+  }
+
+  if (targetStart !== undefined) {
+    storeResult(report, schema, json, targetStart);
   }
 
   // return valid just to be able to break at some code points

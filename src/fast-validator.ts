@@ -10,7 +10,7 @@ import type {
 import type { ZSchemaBase } from './z-schema-base.js';
 
 import { isInternalKey } from './json-schema.js';
-import { markRepeatedRecursiveNodes } from './schema-graph.js';
+import { markRepeatedNodes } from './schema-graph.js';
 import {
   compileContains,
   compileItemKeywords,
@@ -170,32 +170,34 @@ interface DriverState extends BuildState {
 }
 
 /**
- * Wraps the check of a repeated recursive subschema (see `schema-graph.ts`) so a second branch that reaches it with
- * the same object or array, at the same remaining data depth, reuses the first result. Results live in `run.memo`,
- * which holds them for one run only.
+ * Runs the check of a repeated subschema, or returns its earlier result for the same value, for an object or array
+ * only at the same remaining data depth. Results live in `run.memo`, which holds them for one run only.
  */
-function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }, node: object): FastValidator {
-  return (json) => {
-    if (typeof json !== 'object' || json === null) {
-      return slot.fn(json);
-    }
-    const known = run.memo?.get(node)?.get(json);
-    const { left } = run;
-    if (known !== undefined && known.left === left) {
-      return known.passed;
-    }
-    const passed = slot.fn(json);
-    // read after the call: the first call's own recursion may have created the map
-    let byData = run.memo?.get(node);
-    if (byData === undefined) {
-      byData = new Map();
-      (run.memo ??= new Map()).set(node, byData);
-    }
-    // replaces an entry stored at another remaining depth (the interpreter keeps the first one); a lookup compares
-    // the depth, so either is correct
-    byData.set(json, { left, passed });
-    return passed;
-  };
+function checkOnce(run: DataDepthRun, slot: { fn: FastValidator }, node: object, json: unknown): boolean {
+  const known = run.memo?.get(node)?.get(json);
+  const { left } = run;
+  // a primitive has no nested levels, so the remaining depth does not change its result
+  if (known !== undefined && (known.left === left || typeof json !== 'object' || json === null)) {
+    return known.passed;
+  }
+  const passed = slot.fn(json);
+  // read after the call: the first call's own recursion may have created the map
+  let byData = run.memo?.get(node);
+  if (byData === undefined) {
+    byData = new Map();
+    (run.memo ??= new Map()).set(node, byData);
+  }
+  // replaces an entry stored at another remaining depth
+  byData.set(json, { left, passed });
+  return passed;
+}
+
+/** Wraps the check of a repeated subschema so results are reused for the values its mark names (`schema-graph.ts`). */
+function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }, node: JsonSchemaInternal): FastValidator {
+  if (node.__$repeated === 'all') {
+    return (json) => checkOnce(run, slot, node, json);
+  }
+  return (json) => (typeof json === 'object' && json !== null ? checkOnce(run, slot, node, json) : slot.fn(json));
 }
 
 function compileNode(state: DriverState, node: unknown): FastValidator {
@@ -215,7 +217,7 @@ function compileNode(state: DriverState, node: unknown): FastValidator {
   }
   // Registered before descending so a recursive reference to this node terminates.
   const slot = { fn: ALWAYS_FALSE };
-  const repeated = schema.__$repeated === true;
+  const repeated = schema.__$repeated !== undefined;
   const wrapper: FastValidator = repeated ? memoizeByData(state.depth, slot, schema) : (json) => slot.fn(json);
   state.memo.set(schema, wrapper);
   const finish = (built: FastValidator): FastValidator => {
@@ -296,7 +298,7 @@ export function buildFastValidator(schema: JsonSchemaInternal, ctx: ZSchemaBase)
     compileChild: (child) => compileNode(state, child),
   };
   try {
-    markRepeatedRecursiveNodes(schema);
+    markRepeatedNodes(schema, !isModernDraft(ctx.options.version));
     const built = compileNode(state, schema);
     // A collector would evaluate an impure (custom) check twice, where the interpreter reuses its first result.
     return state.notes.customFormat && state.notes.rechecks ? undefined : { check: built, depth: run };
