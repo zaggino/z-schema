@@ -36,8 +36,8 @@ export interface ValidationRun {
   built: number;
   /** The most error details the validation may build: `maxErrors` times `ERROR_BUILD_FACTOR`. */
   limit: number;
-  /** Results of repeated recursive subschemas, by schema node and then by data object; created on first use. */
-  resultMemo: Map<object, Map<object, ResultMemoEntry>> | undefined;
+  /** Results of repeated recursive subschemas, by schema node and then by data value; created on first use. */
+  resultMemo: Map<object, Map<unknown, ResultMemoEntry>> | undefined;
   /**
    * Counts every point where a result can depend on the dynamic scope or recursive anchor stacks: resolving a
    * `$recursiveRef` or `$dynamicRef`, collecting annotations for `unevaluated*`, and reusing a result that depends on

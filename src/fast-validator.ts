@@ -171,17 +171,15 @@ interface DriverState extends BuildState {
 
 /**
  * Wraps the check of a repeated recursive subschema (see `schema-graph.ts`) so a second branch that reaches it with
- * the same object or array, at the same remaining data depth, reuses the first result. Results live in `run.memo`,
- * which holds them for one run only.
+ * the same value reuses the earlier result, for an object or array only at the same remaining data depth. Results
+ * live in `run.memo`, which holds them for one run only.
  */
 function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }, node: object): FastValidator {
   return (json) => {
-    if (typeof json !== 'object' || json === null) {
-      return slot.fn(json);
-    }
     const known = run.memo?.get(node)?.get(json);
     const { left } = run;
-    if (known !== undefined && known.left === left) {
+    // a primitive has no nested levels, so the remaining depth does not change its result
+    if (known !== undefined && (known.left === left || typeof json !== 'object' || json === null)) {
       return known.passed;
     }
     const passed = slot.fn(json);
@@ -191,8 +189,7 @@ function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }, node: obj
       byData = new Map();
       (run.memo ??= new Map()).set(node, byData);
     }
-    // replaces an entry stored at another remaining depth (the interpreter keeps the first one); a lookup compares
-    // the depth, so either is correct
+    // replaces an entry stored at another remaining depth
     byData.set(json, { left, passed });
     return passed;
   };

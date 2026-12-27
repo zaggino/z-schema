@@ -156,6 +156,71 @@ const kindCallsAfterSiblings = (data: unknown) => {
   return calls;
 };
 
+// A cycle of `levels` nodes, each reaching the one below through two references, so every node is repeated.
+const chainSchema = (levels: number, bottom: Record<string, unknown>, level: (below: object) => object) => {
+  const $defs: Record<string, unknown> = { L0: bottom };
+  for (let i = 1; i <= levels; i++) {
+    $defs[`L${i}`] = level({ $ref: `#/$defs/L${i - 1}` });
+  }
+  return { $defs, $ref: `#/$defs/L${levels}` };
+};
+
+// The same schema without any $ref. The bottom level admits no nested value.
+const inlinedChain = (
+  levels: number,
+  depth: number,
+  bottom: (nested: unknown) => object,
+  level: (below: object) => object
+) => {
+  let schema: unknown = false;
+  for (let d = 0; d <= depth; d++) {
+    let current = bottom(schema);
+    for (let i = 0; i < levels; i++) {
+      current = level(current);
+    }
+    schema = current;
+  }
+  return schema as Record<string, unknown>;
+};
+
+const twice = (below: object) => ({ allOf: [below, below] });
+
+const eitherOfTwo = (below: object) => ({ anyOf: [{ allOf: [below, below] }, { type: 'boolean' }] });
+
+const unevaluatedBottom = (next: unknown) => ({
+  type: 'object',
+  properties: { k: { type: 'string', format: 'count' }, next },
+});
+
+const outsideAndInside = (below: object) => ({
+  allOf: [below, { allOf: [below], unevaluatedProperties: false }],
+});
+
+const unevaluatedSchema = (levels: number) =>
+  chainSchema(levels, unevaluatedBottom({ $ref: `#/$defs/L${levels}` }), outsideAndInside);
+
+const leafList = (levels: number) => ({
+  type: ['string', 'array'],
+  format: 'count',
+  items: { $ref: `#/$defs/L${levels}` },
+});
+
+// Records every value the `count` format is called with.
+const countingValidator = (extra: ZSchemaOptions = {}) => {
+  const seen: unknown[] = [];
+  const validator = ZSchema.create({
+    ...extra,
+    safe: true,
+    customFormats: {
+      count: (value: unknown) => {
+        seen.push(value);
+        return true;
+      },
+    },
+  });
+  return { seen, validator };
+};
+
 const META_URI = 'http://localhost:1234/recursive-schemas-meta.json';
 
 const KEYWORDS = ['anyOf', 'oneOf'] as const;
@@ -480,6 +545,120 @@ describe('recursive schemas with repeated subschemas', () => {
 
     const valid = await validator.validate(nestChildren(4, { value: 'x', kind: 'good' }, { kind: 'good' }), schema);
     expect(valid.valid).toBe(true);
+  });
+
+  describe('one value reached through several paths', () => {
+    const LEVELS = 16;
+    const schema = chainSchema(LEVELS, leafList(LEVELS), twice);
+
+    // the first validation runs the interpreter, the second one the cached validator
+    const callsPerValidation = (data: unknown) => {
+      const { seen, validator } = countingValidator();
+      return [1, 2].map(() => {
+        seen.length = 0;
+        expect(validator.validate(data, schema).valid).toBe(true);
+        return seen.filter((value) => typeof value === 'string').length;
+      });
+    };
+
+    it(
+      'checks a string a number of times linear in the schema levels',
+      () => {
+        for (const calls of callsPerValidation('x')) {
+          expect(calls).toBeGreaterThan(0);
+          expect(calls).toBeLessThanOrEqual(LEVELS);
+        }
+      },
+      SLOW
+    );
+
+    it(
+      'checks a string once for all the data depths it appears at',
+      () => {
+        expect(callsPerValidation(['x', ['x']])).toEqual(callsPerValidation(['x']));
+      },
+      SLOW
+    );
+
+    it(
+      'evaluates an object shared by two data depths a bounded number of times',
+      () => {
+        const shared: unknown[] = [];
+        const { seen, validator } = countingValidator();
+        for (let run = 0; run < 2; run++) {
+          seen.length = 0;
+          expect(validator.validate([shared, [shared]], schema).valid).toBe(true);
+          expect(seen.filter((value) => value === shared).length).toBeLessThanOrEqual(2 * LEVELS);
+        }
+      },
+      SLOW
+    );
+
+    it('accepts a primitive at the data depth limit', () => {
+      const { validator } = countingValidator({ maxDataDepth: 2 });
+
+      expect(validator.validate(['x', ['x']], schema).valid).toBe(true);
+      expect(validator.validate(['x', ['x']], schema).valid).toBe(true);
+    });
+
+    it('reports the details of the inlined schema for an invalid primitive', () => {
+      const withoutSchemaPaths = (details: DetailLike[] | undefined): unknown[] =>
+        (details ?? []).map(({ code, path, params, keyword, inner }) => ({
+          code,
+          path,
+          params,
+          keyword,
+          inner: withoutSchemaPaths(inner),
+        }));
+      for (const level of [twice, eitherOfTwo]) {
+        const viaRef = chainSchema(3, leafList(3), level);
+        const expanded = inlinedChain(3, 2, (items) => ({ type: ['string', 'array'], format: 'count', items }), level);
+        const { validator } = countingValidator();
+        const expected = countingValidator().validator.validate([5, [5]], expanded);
+
+        expect(expected.valid).toBe(false);
+        for (let run = 0; run < 2; run++) {
+          const result = validator.validate([5, [5]], viaRef);
+          expect(result.valid).toBe(false);
+          expect(withoutSchemaPaths(result.err?.details)).toEqual(withoutSchemaPaths(expected.err?.details));
+        }
+      }
+    });
+  });
+
+  describe('one object checked inside and outside unevaluatedProperties', () => {
+    it(
+      'evaluates the leaf a bounded number of times',
+      () => {
+        const levels = 16;
+        const { seen, validator } = countingValidator();
+        const data = { k: 'x' };
+        for (let run = 0; run < 2; run++) {
+          seen.length = 0;
+          expect(validator.validate(data, unevaluatedSchema(levels)).valid).toBe(true);
+          expect(seen.length).toBeGreaterThan(0);
+          expect(seen.length).toBeLessThanOrEqual(10 * levels);
+        }
+      },
+      SLOW
+    );
+
+    it('gives the answers of the schema written out without references', () => {
+      for (const data of [{ k: 'x', next: { k: 'y' } }, { k: 'x', other: 1 }, { next: { k: 5 } }]) {
+        const viaRef = countingValidator().validator;
+        const expected = countingValidator().validator.validate(
+          data,
+          inlinedChain(3, 2, unevaluatedBottom, outsideAndInside)
+        );
+        for (let run = 0; run < 2; run++) {
+          const result = viaRef.validate(data, unevaluatedSchema(3));
+          expect(result.valid).toBe(expected.valid);
+          expect(result.err?.details?.map(({ code, path }) => ({ code, path }))).toEqual(
+            expected.err?.details?.map(({ code, path }) => ({ code, path }))
+          );
+        }
+      }
+    });
   });
 
   describe('maxDataDepth with one object at two depths', () => {

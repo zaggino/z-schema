@@ -612,9 +612,9 @@ function runCustomValidator(
 
 /**
  * Validates `json` against a schema node that several branches of a recursive schema can reach, reusing the result
- * of an earlier run of the same node on the same object (see `result-reuse.ts` for what a result depends on).
+ * of an earlier run of the same node on the same value (see `result-reuse.ts` for what a result depends on).
  */
-function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: object): boolean {
+function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown): boolean {
   if (!canReuse(ctx, report)) {
     return validate(ctx, report, schema, json, false);
   }
@@ -645,7 +645,7 @@ function validateRepeatedTarget(
   report: Report,
   holder: JsonSchemaInternal,
   target: JsonSchemaInternal,
-  json: object
+  json: unknown
 ): boolean {
   const isRoot = !report.rootSchema;
   if (isRoot) {
@@ -699,8 +699,8 @@ export function validate(
     return false;
   }
 
-  // The data type is tested first: most nodes validate primitives, and the mark is absent on most schema objects.
-  if (reuse && typeof json === 'object' && json !== null && schema.__$repeated === true) {
+  // Primitives are reused too: every path to a repeated node checks the same value again.
+  if (reuse && schema.__$repeated === true) {
     return validateRepeated(ctx, report, schema, json);
   }
 
@@ -717,8 +717,6 @@ export function validate(
     legacyTarget !== schema &&
     isResolvedLegacyTarget(legacyTarget) &&
     legacyTarget.__$repeated === true &&
-    typeof json === 'object' &&
-    json !== null &&
     canReuse(ctx, report)
   ) {
     return validateRepeatedTarget(ctx, report, schema, legacyTarget, json);
