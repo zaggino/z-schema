@@ -156,6 +156,17 @@ describe('markRepeatedNodes', () => {
     expect(marked(defs.L11)).toBe(true);
   });
 
+  it('finds the reference cycle of a long chain', () => {
+    const chain: JsonSchemaInternal[] = [{ type: 'string' }];
+    for (let i = 1; i < 5000; i++) {
+      chain.push({ $ref: '#', __$refResolved: chain[i - 1] });
+    }
+    const last = chain.at(-1)!;
+    chain[0].properties = { a: last, b: last };
+    markRepeatedNodes(last, false);
+    expect(chain.filter(marked)).toEqual([last]);
+  });
+
   it('walks a long chain of resolved references and marks nothing', () => {
     const chain: JsonSchemaInternal[] = [{ type: 'string' }];
     for (let i = 1; i < 5000; i++) {
@@ -191,6 +202,22 @@ describe('markRepeatedNodes', () => {
     }
     const schema = { $schema: 'http://json-schema.org/draft-07/schema#', $ref: '#/definitions/L12', definitions };
     const root = compiled(schema, { version: 'draft-07' });
+    markRepeatedNodes(root, true);
+    expect(markedForAll((root.definitions as Record<string, unknown>).L0)).toBe(true);
+  });
+
+  // validation applies the keywords beside a `$ref` that resolves to its own node
+  it('marks below a legacy node that references itself', () => {
+    const definitions = JSON.parse(JSON.stringify(doubling(12)).replaceAll('$defs', 'definitions')) as object;
+    const root = compiled(
+      {
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        $ref: '#',
+        allOf: [{ $ref: '#/definitions/L12' }],
+        definitions,
+      },
+      { version: 'draft-07' }
+    );
     markRepeatedNodes(root, true);
     expect(markedForAll((root.definitions as Record<string, unknown>).L0)).toBe(true);
   });

@@ -235,6 +235,7 @@ const META_URI = 'http://localhost:1234/recursive-schemas-meta.json';
 const KEYWORDS = ['anyOf', 'oneOf'] as const;
 const CODES = { anyOf: 'ANY_OF_MISSING', oneOf: 'ONE_OF_MISSING' } as const;
 const SLOW = 60_000;
+// Counted without any reuse: a custom validator is called for every value at every subschema that applies to it.
 const CALLS = { empty: 9, recursive: 270 };
 
 // A small maxErrors keeps the invalid runs short: the tests count calls, not the default budget.

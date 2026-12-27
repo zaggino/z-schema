@@ -44,14 +44,21 @@ function visitsOf(evaluation: Evaluation, node: object): Array<number | undefine
   return ofNode;
 }
 
-/** Reports the `count` depth errors of an earlier visit again, up to the point where one more changes nothing. */
+/** Reports the `count` depth errors of an earlier visit again, with the effect of that many `addError` calls. */
 function repeatDepthErrors(report: Report, evaluation: Evaluation, depth: number, count: number): void {
   evaluation.depthErrors = Math.min(evaluation.depthErrors + count, Number.MAX_SAFE_INTEGER);
+  const { run } = report;
   for (let i = 0; i < count; i++) {
-    const { built } = report.run;
+    const { built } = run;
+    const { errorCount } = report;
     report.addError('COLLECT_EVALUATED_DEPTH_EXCEEDED', [depth]);
-    // an error that `excludeErrors` or `includeErrors` leaves out is not counted
-    if (report.run.built === built || report.isSpent()) {
+    if (run.built === built) {
+      // `excludeErrors` leaves this error out
+      return;
+    }
+    if (report.errorCount === errorCount || report.detailMode === 'validity') {
+      // no further detail is kept, so the other errors only count towards the detail budget
+      run.built += count - i - 1;
       return;
     }
   }

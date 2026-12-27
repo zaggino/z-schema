@@ -223,8 +223,10 @@ describe('runs that breakOnFirstError has stopped', () => {
       return level(below, below);
     };
     const $defs: Record<string, unknown> = {};
-    for (let i = 0; i <= (byReference ? levels : -1); i++) {
-      $defs[`L${i}`] = build(i);
+    if (byReference) {
+      for (let i = 0; i <= levels; i++) {
+        $defs[`L${i}`] = build(i);
+      }
     }
     return {
       properties: { first: { type: 'string' }, second: byReference ? { $ref: `#/$defs/L${levels}` } : build(levels) },
@@ -315,8 +317,10 @@ const evaluatedSchema = (row: EvaluatedRow, levels: number, byReference: boolean
     return { allOf: [below(), below()], ...own };
   };
   const table: Record<string, unknown> = {};
-  for (let i = 0; i <= (byReference ? levels : -1); i++) {
-    table[`L${i}`] = build(i);
+  if (byReference) {
+    for (let i = 0; i <= levels; i++) {
+      table[`L${i}`] = build(i);
+    }
   }
   return {
     $schema: DRAFT_URIS[row.version],
@@ -399,6 +403,38 @@ describe('evaluated keys of definitions shared by many paths', () => {
       expect(details?.map(({ code }) => code)).toEqual(expected.map((name) => codes[name]));
     }
   });
+
+  // The failed `anyOf` members use up the detail budget before the depth errors are reported.
+  it.each([2, 6, 10, 50])(
+    'keeps the depth limit errors when the detail budget is used up, maxErrors %i',
+    (maxErrors) => {
+      const failing = Array.from({ length: 600 }, () => ({ type: 'string' }));
+      const target = { $ref: '#/$defs/shared' };
+      // `shared` sits at the limit, so its four members are past it
+      const chain: Record<string, object> = { n5: target };
+      for (let i = 0; i < 5; i++) {
+        chain[`n${i}`] = { $ref: `#/$defs/n${i + 1}` };
+      }
+      const outcome = (reused: boolean) => {
+        const back = reused ? { properties: { back: target, again: target } } : {};
+        const schema = {
+          allOf: [{ anyOf: [...failing, true] }, { $ref: '#/$defs/n0' }, { $ref: '#/$defs/n0' }],
+          unevaluatedProperties: false,
+          $defs: {
+            ...chain,
+            shared: { allOf: [{ title: '1' }, { title: '2' }, { title: '3' }, { title: '4' }], ...back },
+          },
+        };
+        const { err } = ZSchema.create({ safe: true, maxRecursionDepth: 8, maxErrors }).validate(
+          { a: 1 },
+          schema as object
+        );
+        return { codes: err?.details?.map(({ code }) => code), truncated: err?.truncated };
+      };
+      expect(outcome(true)).toEqual(outcome(false));
+      expect(outcome(true).codes).toContain('COLLECT_EVALUATED_DEPTH_EXCEEDED');
+    }
+  );
 
   it.each([
     ['reported', undefined, 'COLLECT_EVALUATED_DEPTH_EXCEEDED'],

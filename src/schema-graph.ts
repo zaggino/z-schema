@@ -2,7 +2,7 @@ import type { JsonSchemaInternal } from './json-schema-versions.js';
 
 import { AT_DATA, AT_MAP, AT_SCHEMA, walkPosition } from './json-schema.js';
 import { isObject } from './utils/what-is.js';
-import { getDynamicRefAnchorName, isResolvedLegacyTarget, walkLegacyRef } from './validation/ref.js';
+import { getDynamicRefAnchorName, walkLegacyRef } from './validation/ref.js';
 
 /**
  * Marks the subschemas of a compiled schema where reusing a result within one validation can pay off.
@@ -20,8 +20,8 @@ import { getDynamicRefAnchorName, isResolvedLegacyTarget, walkLegacyRef } from '
  * A `$recursiveRef` or `$dynamicRef` can move to another anchor at run time, so it gets an edge to every anchor of its
  * name. The edges go through one placeholder node per name, which keeps their number linear.
  *
- * Marks only choose where reuse is attempted. Validation results never depend on them: a missing mark loses some
- * reuse and an extra mark costs one lookup, and both leave validity and error details unchanged.
+ * Marks only choose where reuse is attempted. A missing mark loses some reuse and an extra mark costs one lookup. Both
+ * leave validity unchanged, and error details too as long as the detail budget of the validation is not used up.
  */
 
 /** Edges between the schema objects reachable from a root. */
@@ -37,6 +37,9 @@ interface Graph {
   /** Whether some reference can move to another anchor at run time. */
   readonly movable: boolean;
 }
+
+// The root is the first node that is visited.
+const ROOT = 0;
 
 // `$recursiveAnchor` has no name of its own, and a `$dynamicAnchor` cannot be empty.
 const RECURSIVE_ANCHOR = '';
@@ -129,16 +132,18 @@ function collectGraph(root: JsonSchemaInternal, legacyRefs: boolean, anchors: bo
     return hub;
   };
 
-  entered[visit(root)] = true;
+  visit(root);
+  entered[ROOT] = true;
   while (pending.length > 0) {
     const from = pending.pop()!;
     const schema = nodes[from];
     if (legacyRefs && schema.$ref) {
       const target = walkLegacyRef(schema);
-      if (isResolvedLegacyTarget(target)) {
+      if (target !== schema) {
         link(from, target, true);
+        continue;
       }
-      continue;
+      // a node that references itself, or nothing, is validated by its other keywords
     }
     const node = schema as Record<string, unknown>;
     const keys = Object.keys(node);
@@ -285,10 +290,9 @@ function inDegrees(edges: number[][]): number[] {
  * every path inside a cycle as one.
  */
 function pathsMultiply(edges: number[][], component: number[], isStart: (node: number) => boolean): boolean {
-  const order = Array.from<number>({ length: edges.length });
+  const order = Array.from(edges, (_out, i) => i);
   const paths: number[] = Array.from<number>({ length: edges.length }).fill(0);
   for (let i = 0; i < order.length; i++) {
-    order[i] = i;
     if (isStart(i)) {
       paths[component[i]] = 1;
     }
@@ -321,17 +325,18 @@ function mergePoints(edges: number[][], isStart: (node: number) => boolean): boo
   const degree = inDegrees(edges);
   // without a node that two edges lead to there is nothing to mark, whatever the number of paths
   if (!degree.some((count) => count >= 2)) {
-    return [];
+    return degree.map(() => false);
   }
   const component = stronglyConnected(edges);
-  const cycleDegree = inDegrees(edges.map((out, from) => out.filter((to) => component[to] === component[from])));
+  const cycleEdges = edges.map((out, from) => out.filter((to) => component[to] === component[from]));
+  const cycleDegree = inDegrees(cycleEdges);
   const shared = pathsMultiply(edges, component, isStart);
   return degree.map((count, i) => cycleDegree[i] >= 2 || (shared && count >= 2));
 }
 
-function mark(node: JsonSchemaInternal, reuse: 'objects' | 'all'): void {
+function mark(node: JsonSchemaInternal, reuse: JsonSchemaInternal['__$repeated']): void {
   // a node can belong to several roots: keep the wider mark
-  if (node.__$repeated !== 'all') {
+  if (reuse !== undefined && node.__$repeated !== 'all') {
     node.__$repeated = reuse;
   }
 }
@@ -352,23 +357,22 @@ export function markRepeatedNodes(root: JsonSchemaInternal | boolean, legacyRefs
     graph = collectGraph(root, legacyRefs, true);
   }
   const { nodes, edges, inPlaceEdges, entered, hubs } = graph;
-  const repeated = mergePoints(edges, (node) => node === 0);
+  const repeated = mergePoints(edges, (node) => node === ROOT);
   const inPlace = mergePoints(inPlaceEdges, (node) => entered[node]);
-  for (let i = 0; i < nodes.length; i++) {
-    if (inPlace[i]) {
-      mark(nodes[i], 'all');
-    } else if (repeated[i]) {
-      mark(nodes[i], 'objects');
+  const reuseOf = (id: number): JsonSchemaInternal['__$repeated'] => {
+    if (inPlace[id]) {
+      return 'all';
     }
+    return repeated[id] ? 'objects' : undefined;
+  };
+  for (let i = 0; i < nodes.length; i++) {
+    mark(nodes[i], reuseOf(i));
   }
   // paths that meet at a placeholder meet at each of its anchors
   for (const hub of hubs.values()) {
-    const reuse = nodes[hub].__$repeated;
-    if (reuse !== undefined) {
-      const targets = edges[hub];
-      for (let i = 0; i < targets.length; i++) {
-        mark(nodes[targets[i]], reuse);
-      }
+    const targets = edges[hub];
+    for (let i = 0; i < targets.length; i++) {
+      mark(nodes[targets[i]], reuseOf(hub));
     }
   }
 }

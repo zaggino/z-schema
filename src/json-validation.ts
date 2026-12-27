@@ -1,6 +1,6 @@
 import type { JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
 import type { Report } from './report.js';
-import type { ResultMemoEntry, RunStart } from './validation/result-reuse.js';
+import type { RunStart } from './validation/result-reuse.js';
 import type { JsonValidatorFn } from './validation/shared.js';
 import type { SizeLimit, SizeLimitFlags } from './validation/size-limits.js';
 import type { ZSchemaBase } from './z-schema-base.js';
@@ -49,7 +49,7 @@ import {
   requiredValidator,
 } from './validation/object.js';
 import { isResolvedLegacyTarget, resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
-import { canReuse, captureStart, findReusable, isRepeatedFor, storeResult } from './validation/result-reuse.js';
+import { canReuse, isRepeatedFor, reuseOrStart, storeResult } from './validation/result-reuse.js';
 import {
   deferUntilAsyncTasksComplete,
   runAfterPending,
@@ -611,18 +611,6 @@ function runCustomValidator(
   planEpoch++;
 }
 
-/** Applies an earlier result to `report`. Returns what `validate` would. */
-function applyReused(report: Report, entry: ResultMemoEntry): boolean {
-  if (entry.stackDependent) {
-    // an enclosing run that gets stored depends on the stacks too
-    report.run.stackReads++;
-  }
-  if (!entry.valid) {
-    report.addValidityFailure();
-  }
-  return report.errors.length === 0;
-}
-
 /**
  * Validates `json` against a schema node that several branches of the schema can reach, reusing the result
  * of an earlier run of the same node on the same value (see `result-reuse.ts` for what a result depends on).
@@ -631,11 +619,10 @@ function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIn
   if (!canReuse(ctx)) {
     return validate(ctx, report, schema, json, false);
   }
-  const entry = findReusable(ctx, report, schema, json, schema);
-  if (entry !== undefined) {
-    return applyReused(report, entry);
+  const start = reuseOrStart(ctx, report, schema, json, schema);
+  if (start === undefined) {
+    return report.errors.length === 0;
   }
-  const start = captureStart(ctx, report, json, schema);
   const result = validate(ctx, report, schema, json, false);
   storeResult(report, schema, json, start);
   return result;
@@ -701,11 +688,10 @@ export function validate(
       isRepeatedFor(legacyTarget, json) &&
       canReuse(ctx)
     ) {
-      const entry = findReusable(ctx, report, legacyTarget, json, schema);
-      if (entry !== undefined) {
-        return applyReused(report, entry);
+      targetStart = reuseOrStart(ctx, report, legacyTarget, json, schema);
+      if (targetStart === undefined) {
+        return report.errors.length === 0;
       }
-      targetStart = captureStart(ctx, report, json, schema);
     }
   }
 
