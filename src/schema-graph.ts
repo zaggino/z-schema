@@ -334,9 +334,13 @@ function mergePoints(edges: number[][], isStart: (node: number) => boolean): boo
   return degree.map((count, i) => cycleDegree[i] >= 2 || (shared && count >= 2));
 }
 
-function mark(node: JsonSchemaInternal, reuse: JsonSchemaInternal['__$repeated']): void {
+function mark(root: JsonSchemaInternal, node: JsonSchemaInternal, reuse: JsonSchemaInternal['__$repeated']): void {
+  if (reuse === undefined) {
+    return;
+  }
+  root.__$hasRepeated = true;
   // a node can belong to several roots: keep the wider mark
-  if (reuse !== undefined && node.__$repeated !== 'all') {
+  if (node.__$repeated !== 'all') {
     node.__$repeated = reuse;
   }
 }
@@ -366,13 +370,13 @@ export function markRepeatedNodes(root: JsonSchemaInternal | boolean, legacyRefs
     return repeated[id] ? 'objects' : undefined;
   };
   for (let i = 0; i < nodes.length; i++) {
-    mark(nodes[i], reuseOf(i));
+    mark(root, nodes[i], reuseOf(i));
   }
   // paths that meet at a placeholder meet at each of its anchors
   for (const hub of hubs.values()) {
     const targets = edges[hub];
     for (let i = 0; i < targets.length; i++) {
-      mark(nodes[targets[i]], reuseOf(hub));
+      mark(root, nodes[targets[i]], reuseOf(hub));
     }
   }
 }

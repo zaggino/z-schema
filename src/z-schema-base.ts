@@ -3,14 +3,14 @@ import type { Errors } from './errors.js';
 import type { FormatValidatorFn } from './format-validators.js';
 import type { JsonSchema, JsonSchemaInternal, JsonSchemaVersion } from './json-schema-versions.js';
 import type { AT_MAP } from './json-schema.js';
-import type { SchemaErrorDetail } from './report.js';
+import type { FormatResults, SchemaErrorDetail } from './report.js';
 import type { ZSchemaOptions } from './z-schema-options.js';
 
 import { deferToTimer } from './async-tasks.js';
 import { CompiledSchemaCache, hasUnresolvedRef } from './compiled-schema-cache.js';
 import { getValidateError, toValidateError, ValidateError } from './errors.js';
 import { buildFastValidator, isFastValidatorDisabled } from './fast-validator.js';
-import { getSupportedFormats } from './format-validators.js';
+import { getRegisteredFormats, getSupportedFormats } from './format-validators.js';
 import { VERSION_SCHEMA_URL_MAPPING } from './json-schema-versions.js';
 import { AT_DATA, AT_SCHEMA, childPosition, cloneInputSchema, isInternalKey } from './json-schema.js';
 import { validate as validateJson } from './json-validation.js';
@@ -48,6 +48,83 @@ export type ValidateCallback = (err: ValidateResponse['err'], valid: ValidateRes
  * Not exported — external code cannot instantiate ZSchema variants directly.
  */
 export const FACTORY_TOKEN = Symbol('ZSchema.factory');
+
+/**
+ * Validates data against a schema with repeated subschemas while custom formats are registered. Queued as tasks, async
+ * formats would leave no result to reuse, so they are settled first: a pass that meets an unsettled one is dropped and
+ * run again once all of them have settled. A `customValidator` runs in the last pass only.
+ */
+function validateSettlingFormats(
+  ctx: ZSchemaBase,
+  report: Report,
+  schema: JsonSchemaInternal,
+  json: unknown,
+  maxErrors: number,
+  maxDataDepth: number
+): void {
+  const formats: FormatResults = { self: ctx, results: new Map(), pending: [] };
+  let passCtx = ctx;
+  let withoutHook = typeof ctx.options.customValidator === 'function';
+  if (withoutHook) {
+    // not a change of `ctx.options`, which a nested call from a format function reads
+    passCtx = Object.create(ctx) as ZSchemaBase;
+    passCtx.options = { ...ctx.options, customValidator: undefined };
+  }
+
+  const runPasses = (): void => {
+    for (;;) {
+      // tasks of the schema phase may have added errors, which every pass leaves in place
+      const { errors, errorCount, truncations, deferredAsyncTasks } = report;
+      const tasks = report.asyncTasks.length;
+      const deferredTasks = deferredAsyncTasks?.length ?? 0;
+      report.errors = [];
+      report.errorCount = 0;
+      report.truncations = 0;
+      report.__validationResultCache = new Map();
+      report.startDataValidation(maxErrors, maxDataDepth);
+      report.run.formats = formats;
+      const { validateOptions } = passCtx;
+      passCtx.validateOptions = report.validateOptions;
+      try {
+        validateJson(passCtx, report, schema, json);
+      } finally {
+        passCtx.validateOptions = validateOptions;
+      }
+
+      const { pending } = formats;
+      const waiting = pending !== undefined && pending.length > 0;
+      if (!waiting && !withoutHook) {
+        report.errors.unshift(...errors);
+        report.errorCount += errorCount;
+        report.truncations += truncations;
+        return;
+      }
+      report.errors = errors;
+      report.errorCount = errorCount;
+      report.truncations = truncations;
+      report.asyncTasks.length = tasks;
+      report.deferredAsyncTasks = deferredAsyncTasks;
+      if (deferredAsyncTasks !== undefined) {
+        deferredAsyncTasks.length = deferredTasks;
+      }
+      if (waiting) {
+        formats.pending = [];
+        report.addAsyncTaskWithPath(
+          (done: (result: unknown) => void) => {
+            void Promise.all(pending).then(done);
+          },
+          [],
+          runPasses
+        );
+        return;
+      }
+      withoutHook = false;
+      passCtx = ctx;
+      formats.pending = undefined;
+    }
+  };
+  runPasses();
+}
 
 export class ZSchemaBase {
   scache: SchemaCache;
@@ -232,12 +309,15 @@ export class ZSchemaBase {
       // The option is read again on every call because options can be changed on a live validator, and an
       // unresolved value (`undefined`, `NaN`) would mean no limit. The root report holds no errors at this
       // point (data validation runs only when the schema phase found none), which is what `errorCount` relies on.
-      report.startDataValidation(
-        resolveMaxErrors(this.options.maxErrors),
-        resolveMaxDataDepth(this.options.maxDataDepth)
-      );
+      const maxErrors = resolveMaxErrors(this.options.maxErrors);
+      const maxDataDepth = resolveMaxDataDepth(this.options.maxDataDepth);
       markRepeatedNodes(_schema, !isModernDraft(this.options.version));
-      validateJson(this, report, _schema, json);
+      if (_schema.__$hasRepeated && (this.getRegisteredFormats().length > 0 || getRegisteredFormats().length > 0)) {
+        validateSettlingFormats(this, report, _schema, json, maxErrors, maxDataDepth);
+      } else {
+        report.startDataValidation(maxErrors, maxDataDepth);
+        validateJson(this, report, _schema, json);
+      }
       if (!callback) {
         // With a callback, `processAsyncTasks` ends the run once the tasks have settled. A throw needs no release:
         // the report is not reachable from what is thrown.

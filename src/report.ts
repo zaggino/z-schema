@@ -1,8 +1,9 @@
 import type { AsyncTask, TaskProcessFn, TaskResult } from './async-tasks.js';
 import type { ErrorCode, ErrorParam } from './errors.js';
+import type { FormatValidatorFn } from './format-validators.js';
 import type { JsonSchema, JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
 import type { StoredResults } from './validation/result-reuse.js';
-import type { ValidateCallback, ValidateOptions } from './z-schema-base.js';
+import type { ValidateCallback, ValidateOptions, ZSchemaBase } from './z-schema-base.js';
 import type { ZSchemaOptions } from './z-schema-options.js';
 
 import { deferToTimer, drainTasks } from './async-tasks.js';
@@ -22,6 +23,20 @@ import { resolveMaxDataDepth } from './z-schema-options.js';
  * @internal
  */
 export type DetailMode = 'eager' | 'deferred' | 'validity';
+
+/**
+ * Results of async formats, kept across the passes of one validation.
+ *
+ * @internal
+ */
+export interface FormatResults {
+  /** The validator the caller used, which format functions get as `this`. */
+  readonly self: ZSchemaBase;
+  /** By format function and value: whether the value passed, `undefined` until that is settled. */
+  readonly results: Map<FormatValidatorFn, Map<unknown, boolean | undefined>>;
+  /** What the current pass has to wait for; `undefined` in a pass that queues an unknown format as a task. */
+  pending: Array<Promise<unknown>> | undefined;
+}
 
 /**
  * State of one data validation, shared by its root report and every sub-report.
@@ -47,6 +62,8 @@ export interface ValidationRun {
   anchorReadCount: number;
   /** The `$dynamicAnchor` each scope has under a name, `null` for none; created on first use. */
   anchorTargets: Map<JsonSchemaInternal, Map<string, JsonSchemaInternal | null>> | undefined;
+  /** Set for a schema with repeated subschemas when custom formats are registered. */
+  formats: FormatResults | undefined;
 }
 
 /** Stands in for every detail a validity-only report records. */
@@ -334,6 +351,7 @@ const newRun = (limit: number): ValidationRun => ({
   anchorReads: undefined,
   anchorReadCount: 0,
   anchorTargets: undefined,
+  formats: undefined,
 });
 
 export class Report {
@@ -500,6 +518,7 @@ export class Report {
   endRun(): void {
     this.run.results = undefined;
     this.run.anchorTargets = undefined;
+    this.run.formats = undefined;
   }
 
   /**

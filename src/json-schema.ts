@@ -210,6 +210,8 @@ export interface ZSchemaInternalProperties {
   __$repeated?: 'objects' | 'all';
   /** Set on a root once `markRepeatedNodes` has walked it. */
   __$graphMarked?: boolean;
+  /** Set on a root from which `markRepeatedNodes` marked at least one node. */
+  __$hasRepeated?: boolean;
 }
 
 /**
