@@ -148,7 +148,7 @@ export function containsValidator(ctx: ZSchemaBase, report: Report, schema: Json
     }
     report.dataDepthLeft--;
     for (let idx = 0; idx < json.length; idx++) {
-      const subReport = Report.createSubReport(report);
+      const subReport = Report.createSubReport(report, idx);
       subReports.push(subReport);
       ctx._jsonValidate(subReport, containsSchema, json[idx]);
     }

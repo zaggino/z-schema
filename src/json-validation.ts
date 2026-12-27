@@ -49,7 +49,7 @@ import {
   requiredValidator,
 } from './validation/object.js';
 import { isResolvedLegacyTarget, resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
-import { canReuse, isRepeatedFor, reuseOrStart, storeResult } from './validation/result-reuse.js';
+import { isRepeatedFor, reuseOrStart, storeResult } from './validation/result-reuse.js';
 import {
   deferUntilAsyncTasksComplete,
   runAfterPending,
@@ -616,9 +616,6 @@ function runCustomValidator(
  * of an earlier run of the same node on the same value (see `result-reuse.ts` for what a result depends on).
  */
 function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown): boolean {
-  if (!canReuse(ctx)) {
-    return validate(ctx, report, schema, json, false);
-  }
   const start = reuseOrStart(ctx, report, schema, json, schema);
   if (start === undefined) {
     return report.errors.length === 0;
@@ -682,12 +679,7 @@ export function validate(
   let targetStart: RunStart | undefined;
   if (schema.$ref !== undefined && !isModernDraft(ctx.options.version)) {
     legacyTarget = walkLegacyRef(schema);
-    if (
-      legacyTarget !== schema &&
-      isResolvedLegacyTarget(legacyTarget) &&
-      isRepeatedFor(legacyTarget, json) &&
-      canReuse(ctx)
-    ) {
+    if (legacyTarget !== schema && isResolvedLegacyTarget(legacyTarget) && isRepeatedFor(legacyTarget, json)) {
       targetStart = reuseOrStart(ctx, report, legacyTarget, json, schema);
       if (targetStart === undefined) {
         return report.errors.length === 0;

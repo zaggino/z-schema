@@ -41,7 +41,7 @@ export interface ValidationRun {
   /**
    * The anchor names that references resolved against the dynamic scope or recursive anchor stacks, each with the value
    * `anchorReadCount` had at its last resolution: a run resolved the names with a value above the count at its start.
-   * Created by the first run whose result may be stored.
+   * Created by the first run whose result may be stored, so it also tells whether a repeated subschema has run.
    */
   anchorReads: Map<string, number> | undefined;
   anchorReadCount: number;
@@ -365,6 +365,8 @@ export class Report {
   rootSchema?: JsonSchemaInternal;
 
   parentReport?: Report;
+  /** The data path of the value this sub-report was created for; set only with a `customValidator`. */
+  private readonly baseDataPath: Array<number | string> | undefined = undefined;
   options: ZSchemaOptions;
   validateOptions: ValidateOptions = {};
   /**
@@ -441,19 +443,37 @@ export class Report {
   }
 
   /**
-   * Creates a sub-report for a JSON-validation branch. Its errors are only observed through `.errors.length`,
-   * `hasError`, or as `inner` of a parent error, so it records them as `'deferred'` pending errors, or as
-   * `'validity'` placeholders once the parent is validity-only or the validation has built as many error details as
-   * it may. With a `customValidator` set it stays `'eager'`, since the hook may read `report.errors`.
+   * The data path of the value being validated, through all parent reports.
    *
    * @internal
    */
-  static createSubReport(parent: Report): Report {
+  getFullDataPath(): Array<string | number> {
+    const base = this.baseDataPath ?? this.parentReport?.getFullDataPath();
+    return base === undefined ? this.path.slice() : base.concat(this.path);
+  }
+
+  /**
+   * Creates a sub-report for a JSON-validation branch. Its errors are only observed through `.errors.length`,
+   * `hasError`, or as `inner` of a parent error, so it records them as `'deferred'` pending errors, or as
+   * `'validity'` placeholders once the parent is validity-only or the validation has built as many error details as
+   * it may. A `customValidator` may read `report.errors`, so with one set it is `'eager'` instead of `'deferred'`, and
+   * `'validity'` only once a repeated subschema has run: only that mode reuses invalid results.
+   *
+   * @param childKey - The index or property name of the validated value when `parent.path` stops at its container.
+   * @internal
+   */
+  static createSubReport(parent: Report, childKey?: number | string): Report {
     const report = new Report(parent);
-    if (typeof parent.options.customValidator === 'function') {
+    if (typeof parent.options.customValidator !== 'function') {
+      report.detailMode = parent.detailMode === 'validity' || parent.budgetUsed() ? 'validity' : 'deferred';
       return report;
     }
-    report.detailMode = parent.detailMode === 'validity' || parent.budgetUsed() ? 'validity' : 'deferred';
+    if (childKey !== undefined) {
+      report.baseDataPath?.push(childKey);
+    }
+    if (parent.detailMode === 'validity' || (parent.run.anchorReads !== undefined && parent.budgetUsed())) {
+      report.detailMode = 'validity';
+    }
     return report;
   }
 
@@ -510,6 +530,10 @@ export class Report {
       // have recorded more errors by then.
       this.errorLimit = parentOrOptions.errorLimit - parentOrOptions.errorCount - 1;
       this.run = parentOrOptions.run;
+      // an async callback of this report runs when the parent's path no longer points here
+      if (typeof this.options.customValidator === 'function') {
+        this.baseDataPath = parentOrOptions.getFullDataPath();
+      }
       this.dataDepthLeft = parentOrOptions.dataDepthLeft;
       this.__$recursiveAnchorStack = parentOrOptions.__$recursiveAnchorStack.slice();
       this.__$dynamicScopeStack = parentOrOptions.__$dynamicScopeStack.slice();
@@ -763,12 +787,15 @@ export class Report {
 
   /**
    * Records one error in a validity-only report, either a reused invalid result or an error found while validating.
-   * Validity-only details are never adopted, so the shared object is never shown or changed.
+   * Validity-only details are never adopted, so the placeholder never appears in a result.
    *
    * @internal
    */
   addValidityFailure(): void {
-    this.errors.push(VALIDITY_FAILURE);
+    // a customValidator gets this report and may write to its errors, so it gets a copy it can change
+    this.errors.push(
+      typeof this.options.customValidator === 'function' ? { ...VALIDITY_FAILURE, params: [] } : VALIDITY_FAILURE
+    );
     this.errorCount++;
   }
 

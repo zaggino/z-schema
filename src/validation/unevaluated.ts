@@ -242,7 +242,7 @@ function collectFromNode(
             report.dataDepthLeft--;
             entered = true;
           }
-          const subReport = Report.createSubReport(report);
+          const subReport = Report.createSubReport(report, i);
           ctx._jsonValidate(subReport, currentSchema.contains, jsonArr[i]);
           // An unsettled (async-pending) result is not a success. Applicators cache their result before the
           // deferred unevaluated* phase runs, so this fallback is a defensive path.
@@ -472,7 +472,7 @@ export function unevaluatedItemsValidator(ctx: ZSchemaBase, report: Report, sche
         report.dataDepthLeft--;
         entered = true;
       }
-      const subReport = Report.createSubReport(report);
+      const subReport = Report.createSubReport(report, i);
       ctx._jsonValidate(subReport, unevalSchema, json[i]);
       if (subReport.errors.length > 0) {
         report.dataDepthLeft++;
@@ -578,7 +578,7 @@ export function unevaluatedPropertiesValidator(
         report.dataDepthLeft--;
         entered = true;
       }
-      const subReport = Report.createSubReport(report);
+      const subReport = Report.createSubReport(report, key);
       ctx._jsonValidate(subReport, unevalSchema, (json as Record<string, unknown>)[key]);
       if (subReport.errors.length > 0) {
         report.addError('OBJECT_UNEVALUATED_PROPERTIES', [key], undefined, schema, 'unevaluatedProperties');

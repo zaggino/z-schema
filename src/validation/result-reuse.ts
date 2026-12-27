@@ -30,12 +30,17 @@ type ResultMemo = Map<object, Map<unknown, ResultMemoEntry | ResultMemoEntry[]>>
  */
 type RunKind = 'full' | 'unevaluated' | 'stopped';
 
+type MemosByKind = Partial<Record<RunKind, ResultMemo>>;
+
 /**
- * The stored results of one validation, a memo for each kind of run.
+ * The stored results of one validation, a memo for each kind of run. With a `customValidator` they are kept by data
+ * location first, in `locations`, because the hook can read the path: the same value at two places is two calls.
  *
  * @internal
  */
-export type StoredResults = Partial<Record<RunKind, ResultMemo>>;
+export interface StoredResults extends MemosByKind {
+  locations?: Map<string, MemosByKind>;
+}
 
 /**
  * What a report held before a repeated node ran, to tell afterwards whether the run can be stored.
@@ -48,6 +53,8 @@ export interface RunStart {
   deferredTasks: number;
   depthLeft: number;
   kind: RunKind;
+  /** The data location results are stored under; `undefined` without a `customValidator`. */
+  location: string | undefined;
   rootMeta: unknown;
   anchorReadCount: number;
   /** The node the run makes a dynamic scope only because it is the root of its report. */
@@ -57,11 +64,6 @@ export interface RunStart {
 
 function deferredTaskCount(report: Report): number {
   return report.deferredAsyncTasks === undefined ? 0 : report.deferredAsyncTasks.length;
-}
-
-/** Whether results may be reused or stored at all: a `customValidator` is called for every value. */
-export function canReuse(ctx: ZSchemaBase): boolean {
-  return typeof ctx.options.customValidator !== 'function';
 }
 
 /**
@@ -150,7 +152,10 @@ export function reuseOrStart(
     report.rootSchema === undefined && !entered.__$resourceRoot && typeof getId(entered) !== 'string'
       ? entered
       : undefined;
-  const stored = run.results?.[kind]?.get(schema)?.get(json);
+  const location =
+    typeof ctx.options.customValidator === 'function' ? JSON.stringify(report.getFullDataPath()) : undefined;
+  const memos = location === undefined ? run.results : run.results?.locations?.get(location);
+  const stored = memos?.[kind]?.get(schema)?.get(json);
   const entry = stored === undefined ? undefined : findUsable(stored, report, json, rootMeta, rootScope);
   if (entry !== undefined) {
     const { anchors } = entry;
@@ -172,6 +177,7 @@ export function reuseOrStart(
     deferredTasks: deferredTaskCount(report),
     depthLeft: report.dataDepthLeft,
     kind,
+    location,
     rootMeta,
     anchorReadCount: run.anchorReadCount,
     rootScope,
@@ -232,10 +238,21 @@ export function storeResult(report: Report, schema: JsonSchemaInternal, json: un
   }
   const { run } = report;
   run.results ??= {};
-  let memo = run.results[start.kind];
+  let memos: MemosByKind = run.results;
+  if (start.location !== undefined) {
+    run.results.locations ??= new Map();
+    const { locations } = run.results;
+    let atLocation = locations.get(start.location);
+    if (atLocation === undefined) {
+      atLocation = {};
+      locations.set(start.location, atLocation);
+    }
+    memos = atLocation;
+  }
+  let memo = memos[start.kind];
   if (memo === undefined) {
     memo = new Map();
-    run.results[start.kind] = memo;
+    memos[start.kind] = memo;
   }
   let byJson = memo.get(schema);
   if (byJson === undefined) {
