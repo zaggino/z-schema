@@ -16,6 +16,35 @@ import { deferOrRunSync, getCachedValidationResult } from './shared.js';
 
 const NO_KEYS: readonly string[] = Object.freeze([]);
 
+/** The state of one collection. A `contains` or branch check run during it starts its own. */
+interface Evaluation {
+  readonly keys: Set<number | string>;
+  /** The greatest depth at which each repeated node was visited, created at the first such node. */
+  visited: Map<object, number> | undefined;
+  /** The number of `COLLECT_EVALUATED_DEPTH_EXCEEDED` errors reported so far. */
+  depthErrors: number;
+}
+
+/**
+ * Records a visit of a repeated node. `true` when an earlier visit at the same or a greater depth makes this one
+ * redundant: the keys only accumulate, and a visit that returned `true` has ended the collection. A deeper visit runs
+ * again because it can exceed `maxRecursionDepth` where the earlier one did not.
+ */
+function wasVisited(evaluation: Evaluation, node: object, depth: number): boolean {
+  let { visited } = evaluation;
+  if (visited === undefined) {
+    visited = new Map<object, number>();
+    evaluation.visited = visited;
+  } else {
+    const recorded = visited.get(node);
+    if (recorded !== undefined && depth <= recorded) {
+      return true;
+    }
+  }
+  visited.set(node, depth);
+  return false;
+}
+
 /** Adds the first `min(count, length)` indices. */
 function addLeadingIndices(evaluated: Set<number | string>, count: number, length: number): void {
   const len = Math.min(count, length);
@@ -101,7 +130,7 @@ function addEvaluatedProperties(
 /**
  * Collects the evaluated indices (items mode, `dataKeys === undefined`, `json` is the array) or property names
  * (properties mode, `dataKeys === Object.keys(json)`) of `currentSchema` and every applicator reachable from it into
- * `evaluated`. Returns `true` when everything counts as evaluated (the contents of `evaluated` are then irrelevant).
+ * `evaluation.keys`. Returns `true` when everything counts as evaluated (the keys are then irrelevant).
  *
  * This has a compiled twin (`collectorFor` and the functions it calls, further down); any change here must be
  * mirrored there.
@@ -112,7 +141,7 @@ function collectEvaluated(
   currentSchema: JsonSchemaInternal | boolean | undefined,
   json: unknown,
   dataKeys: string[] | undefined,
-  evaluated: Set<number | string>,
+  evaluation: Evaluation,
   depth: number
 ): boolean {
   if (!currentSchema || typeof currentSchema === 'boolean') {
@@ -121,8 +150,40 @@ function collectEvaluated(
 
   if (depth > (ctx.options.maxRecursionDepth ?? DEFAULT_MAX_RECURSION_DEPTH)) {
     report.addError('COLLECT_EVALUATED_DEPTH_EXCEEDED', [depth]);
+    evaluation.depthErrors++;
     return false;
   }
+  // The report has an error and no room for more: ending the collection as if everything were evaluated adds none.
+  if (report.isSpent()) {
+    report.markTruncated();
+    return true;
+  }
+  if (currentSchema.__$repeated !== true) {
+    return collectFromNode(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
+  }
+  if (wasVisited(evaluation, currentSchema, depth)) {
+    return false;
+  }
+  const { depthErrors } = evaluation;
+  const all = collectFromNode(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
+  // A visit cut at the depth limit is forgotten: a shallower one collects more, and a repeat reports its errors again.
+  if (evaluation.depthErrors !== depthErrors) {
+    evaluation.visited!.delete(currentSchema);
+  }
+  return all;
+}
+
+/** The part of {@link collectEvaluated} that reads one node and descends into its applicators. */
+function collectFromNode(
+  ctx: ZSchemaBase,
+  report: Report,
+  currentSchema: JsonSchemaInternal,
+  json: unknown,
+  dataKeys: string[] | undefined,
+  evaluation: Evaluation,
+  depth: number
+): boolean {
+  const evaluated = evaluation.keys;
 
   // --- Mode-specific leaf collection ---
   if (dataKeys === undefined) {
@@ -215,7 +276,7 @@ function collectEvaluated(
             (dependentSchemas as Record<string, JsonSchemaInternal | boolean>)[depKey],
             json,
             dataKeys,
-            evaluated,
+            evaluation,
             depth + 1
           )
         ) {
@@ -235,7 +296,7 @@ function collectEvaluated(
   // allOf
   if (Array.isArray(currentSchema.allOf)) {
     for (let i = 0; i < currentSchema.allOf.length; i++) {
-      if (collectEvaluated(ctx, report, currentSchema.allOf[i], json, dataKeys, evaluated, depth + 1)) {
+      if (collectEvaluated(ctx, report, currentSchema.allOf[i], json, dataKeys, evaluation, depth + 1)) {
         return true;
       }
     }
@@ -251,7 +312,7 @@ function collectEvaluated(
         ctx._jsonValidate(subReport, subSchema, json);
         passed = settledPass(subReport);
       }
-      if (passed && collectEvaluated(ctx, report, subSchema, json, dataKeys, evaluated, depth + 1)) {
+      if (passed && collectEvaluated(ctx, report, subSchema, json, dataKeys, evaluation, depth + 1)) {
         return true;
       }
     }
@@ -267,7 +328,7 @@ function collectEvaluated(
         ctx._jsonValidate(subReport, subSchema, json);
         passed = settledPass(subReport);
       }
-      if (passed && collectEvaluated(ctx, report, subSchema, json, dataKeys, evaluated, depth + 1)) {
+      if (passed && collectEvaluated(ctx, report, subSchema, json, dataKeys, evaluation, depth + 1)) {
         return true;
       }
     }
@@ -282,18 +343,18 @@ function collectEvaluated(
       condPassed = settledPass(condReport);
     }
     if (condPassed) {
-      if (collectEvaluated(ctx, report, currentSchema.if, json, dataKeys, evaluated, depth + 1)) {
+      if (collectEvaluated(ctx, report, currentSchema.if, json, dataKeys, evaluation, depth + 1)) {
         return true;
       }
       if (
         currentSchema.then !== undefined &&
-        collectEvaluated(ctx, report, currentSchema.then, json, dataKeys, evaluated, depth + 1)
+        collectEvaluated(ctx, report, currentSchema.then, json, dataKeys, evaluation, depth + 1)
       ) {
         return true;
       }
     } else if (
       currentSchema.else !== undefined &&
-      collectEvaluated(ctx, report, currentSchema.else, json, dataKeys, evaluated, depth + 1)
+      collectEvaluated(ctx, report, currentSchema.else, json, dataKeys, evaluation, depth + 1)
     ) {
       return true;
     }
@@ -303,7 +364,7 @@ function collectEvaluated(
   if (
     currentSchema.__$refResolved &&
     currentSchema.__$refResolved !== currentSchema &&
-    collectEvaluated(ctx, report, currentSchema.__$refResolved, json, dataKeys, evaluated, depth + 1)
+    collectEvaluated(ctx, report, currentSchema.__$refResolved, json, dataKeys, evaluation, depth + 1)
   ) {
     return true;
   }
@@ -315,7 +376,7 @@ function collectEvaluated(
   if (
     recursiveTarget &&
     recursiveTarget !== currentSchema &&
-    collectEvaluated(ctx, report, recursiveTarget, json, dataKeys, evaluated, depth + 1)
+    collectEvaluated(ctx, report, recursiveTarget, json, dataKeys, evaluation, depth + 1)
   ) {
     return true;
   }
@@ -327,7 +388,7 @@ function collectEvaluated(
   if (
     dynamicTarget &&
     dynamicTarget !== currentSchema &&
-    collectEvaluated(ctx, report, dynamicTarget, json, dataKeys, evaluated, depth + 1)
+    collectEvaluated(ctx, report, dynamicTarget, json, dataKeys, evaluation, depth + 1)
   ) {
     return true;
   }
@@ -367,7 +428,8 @@ export function unevaluatedItemsValidator(ctx: ZSchemaBase, report: Report, sche
   }
 
   const evaluatedItems = new Set<number | string>();
-  if (collectEvaluated(ctx, report, schema, json, undefined, evaluatedItems, 0)) {
+  const evaluation: Evaluation = { keys: evaluatedItems, visited: undefined, depthErrors: 0 };
+  if (collectEvaluated(ctx, report, schema, json, undefined, evaluation, 0)) {
     return;
   }
 
@@ -458,7 +520,8 @@ export function unevaluatedPropertiesValidator(
   }
 
   const evaluatedProperties = new Set<number | string>();
-  if (collectEvaluated(ctx, report, schema, json, allKeys, evaluatedProperties, 0)) {
+  const evaluation: Evaluation = { keys: evaluatedProperties, visited: undefined, depthErrors: 0 };
+  if (collectEvaluated(ctx, report, schema, json, allKeys, evaluation, 0)) {
     return;
   }
 
@@ -541,7 +604,7 @@ type EvaluatedMode = 'items' | 'properties';
  * Build-time twin of one `collectEvaluated` visit; `true` means everything counts as evaluated. `keys` are the data's
  * property names in properties mode and are never read in items mode (`NO_KEYS` is passed there).
  */
-type Collector = (json: unknown, keys: readonly string[], evaluated: Set<number | string>, depth: number) => boolean;
+type Collector = (json: unknown, keys: readonly string[], evaluation: Evaluation, depth: number) => boolean;
 
 /** A boolean or missing sub-schema: contributes nothing. */
 const NOTHING: Collector = () => false;
@@ -577,7 +640,7 @@ function collectorFor(state: BuildState, node: unknown, mode: EvaluatedMode): Co
   }
   // Registered before descending so a $ref cycle terminates.
   const slot = { fn: NOTHING };
-  memo.set(schema, (json, keys, evaluated, depth) => slot.fn(json, keys, evaluated, depth));
+  memo.set(schema, (json, keys, evaluation, depth) => slot.fn(json, keys, evaluation, depth));
 
   const maxDepth = state.ctx.options.maxRecursionDepth ?? DEFAULT_MAX_RECURSION_DEPTH;
   const tail = compileTail(state, schema, mode);
@@ -585,9 +648,15 @@ function collectorFor(state: BuildState, node: unknown, mode: EvaluatedMode): Co
     mode === 'items'
       ? compileItemsCollector(state, schema, maxDepth, tail)
       : compilePropertiesCollector(state, schema, maxDepth, tail);
-  slot.fn = built;
-  memo.set(schema, built);
-  return built;
+  // the built collector checks the depth itself: a visit too deep is never skipped, as no recorded depth reaches it
+  const collect: Collector =
+    schema.__$repeated === true
+      ? (json, keys, evaluation, depth) =>
+          !wasVisited(evaluation, schema, depth) && built(json, keys, evaluation, depth)
+      : built;
+  slot.fn = collect;
+  memo.set(schema, collect);
+  return collect;
 }
 
 function compileItemsCollector(
@@ -619,14 +688,14 @@ function compileItemsCollector(
     // `unevaluatedItems: true`, without effect on the result) and the combinators cannot change that.
     if (node.contains !== undefined && isLimited(run)) {
       // that contains pass still enters the level below the array
-      return (json, _keys, _evaluated, depth) => {
+      return (json, _keys, _evaluation, depth) => {
         if (depth > maxDepth || (run.left === 0 && (json as unknown[]).length > 0)) {
           deferToInterpreter();
         }
         return true;
       };
     }
-    return (_json, _keys, _evaluated, depth) => {
+    return (_json, _keys, _evaluation, depth) => {
       if (depth > maxDepth) {
         deferToInterpreter();
       }
@@ -639,10 +708,11 @@ function compileItemsCollector(
     state.notes.rechecks = true;
   }
 
-  return (json, keys, evaluated, depth) => {
+  return (json, keys, evaluation, depth) => {
     if (depth > maxDepth) {
       deferToInterpreter();
     }
+    const evaluated = evaluation.keys;
     const arr = json as unknown[];
     const { length } = arr;
     addLeadingIndices(evaluated, leading, length);
@@ -658,7 +728,7 @@ function compileItemsCollector(
       }
       run.left++;
     }
-    return tail !== undefined && tail(json, keys, evaluated, depth);
+    return tail !== undefined && tail(json, keys, evaluation, depth);
   };
 }
 
@@ -690,16 +760,16 @@ function compilePropertiesCollector(
   }
   const unevaluatedTrue = node.unevaluatedProperties === true;
 
-  return (json, keys, evaluated, depth) => {
+  return (json, keys, evaluation, depth) => {
     if (depth > maxDepth) {
       deferToInterpreter();
     }
     const data = json as Record<string, unknown>;
 
-    addEvaluatedProperties(evaluated, data, keys, schemaProps, propKeys, patternRegexes, hasAdditional);
+    addEvaluatedProperties(evaluation.keys, data, keys, schemaProps, propKeys, patternRegexes, hasAdditional);
 
     for (let i = 0; i < depKeys.length; i++) {
-      if (Object.hasOwn(data, depKeys[i]) && depCollectors[i](json, keys, evaluated, depth + 1)) {
+      if (Object.hasOwn(data, depKeys[i]) && depCollectors[i](json, keys, evaluation, depth + 1)) {
         return true;
       }
     }
@@ -707,7 +777,7 @@ function compilePropertiesCollector(
     if (unevaluatedTrue) {
       return true;
     }
-    return tail !== undefined && tail(json, keys, evaluated, depth);
+    return tail !== undefined && tail(json, keys, evaluation, depth);
   };
 }
 
@@ -778,28 +848,28 @@ function compileTail(state: BuildState, node: JsonSchemaInternal, mode: Evaluate
     return undefined;
   }
 
-  return (json, keys, evaluated, depth) => {
+  return (json, keys, evaluation, depth) => {
     const next = depth + 1;
     for (let i = 0; i < allOf.length; i++) {
-      if (allOf[i](json, keys, evaluated, next)) {
+      if (allOf[i](json, keys, evaluation, next)) {
         return true;
       }
     }
     for (let i = 0; i < branchChecks.length; i++) {
-      if (branchChecks[i](json) && branchCollectors[i](json, keys, evaluated, next)) {
+      if (branchChecks[i](json) && branchCollectors[i](json, keys, evaluation, next)) {
         return true;
       }
     }
     if (ifCheck !== undefined) {
       if (ifCheck(json)) {
-        if (ifCollector(json, keys, evaluated, next) || thenCollector(json, keys, evaluated, next)) {
+        if (ifCollector(json, keys, evaluation, next) || thenCollector(json, keys, evaluation, next)) {
           return true;
         }
-      } else if (elseCollector(json, keys, evaluated, next)) {
+      } else if (elseCollector(json, keys, evaluation, next)) {
         return true;
       }
     }
-    return refCollector !== NOTHING && refCollector(json, keys, evaluated, next);
+    return refCollector !== NOTHING && refCollector(json, keys, evaluation, next);
   };
 }
 
@@ -822,7 +892,7 @@ export function compileUnevaluatedItems(state: BuildState, node: JsonSchemaInter
       return true;
     }
     const evaluated = new Set<number | string>();
-    if (collect(json, NO_KEYS, evaluated, 0)) {
+    if (collect(json, NO_KEYS, { keys: evaluated, visited: undefined, depthErrors: 0 }, 0)) {
       return true;
     }
     // the level below the array is entered at the first item that is validated
@@ -872,7 +942,7 @@ export function compileUnevaluatedProperties(state: BuildState, node: JsonSchema
       return true;
     }
     const evaluated = new Set<number | string>();
-    if (collect(json, keys, evaluated, 0)) {
+    if (collect(json, keys, { keys: evaluated, visited: undefined, depthErrors: 0 }, 0)) {
       return true;
     }
     // the level below the object is entered at the first key that is validated
