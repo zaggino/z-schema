@@ -196,7 +196,7 @@ function onceTask(task: FormatTask): FormatTask {
  * Lets the rest of the final pass share the task of `entry`. Once it has answered, the answer is the outcome, for the
  * checks that run after the format tasks.
  */
-function shareTask({ byValue, json, since, task }: PendingFormat): FormatTask {
+function shareTask({ byValue, json, since, task }: PendingFormat): FormatOutcome {
   const shared: FormatOutcome = {
     kind: 'shared',
     since,
@@ -211,22 +211,22 @@ function shareTask({ byValue, json, since, task }: PendingFormat): FormatTask {
     }),
   };
   byValue.set(json, shared);
-  return shared.task;
+  return shared;
 }
 
 /**
- * Takes a call of an async format that has no known outcome. Returns the task that the caller has to queue, or
- * `undefined` when the pass has taken it, to settle it before the next round.
+ * Takes a call of an async format that has no known outcome. Returns what the caller has to apply: `'shared'` with the
+ * task to queue, or `'waiting'` when a trial pass has taken the task, to settle it before the next round.
  */
 export function recordTask(
   run: ValidationRun,
   format: FormatValidatorFn,
   json: unknown,
   task: FormatTask
-): FormatTask | undefined {
+): FormatOutcome {
   const { formats } = run;
   if (formats === undefined) {
-    return task;
+    return { kind: 'shared', task, since: 0 };
   }
   const final = run.pass === 'final';
   if (formats.records !== undefined && typeof json === 'object' && json !== null) {
@@ -239,9 +239,10 @@ export function recordTask(
   }
   const since = formats.clock;
   if (!final) {
-    byValue.set(json, { kind: 'waiting', since });
+    const waiting: FormatOutcome = { kind: 'waiting', since };
+    byValue.set(json, waiting);
     formats.pending.push({ byValue, json, since, task });
-    return undefined;
+    return waiting;
   }
   return shareTask({ byValue, json, since, task });
 }
@@ -301,7 +302,7 @@ function startPass(
   repeatedChecks: number,
   limits: ValidationLimits
 ): void {
-  report.startDataValidation(limits, { reuses: true, movable: true, pass, formats, repeatedChecks });
+  report.startDataValidation(limits, { reuses: true, movable: false, pass, formats, repeatedChecks });
 }
 
 /**

@@ -1,7 +1,7 @@
 import type { Report } from '../report.js';
-import type { ResolvedAnchors } from './ref.js';
+import type { ResolvedAnchors } from './anchored-outcomes.js';
 
-import { anchorsHold, keepNewest, MAX_KEPT, replayAnchorReads, resolvedAnchorsSince, sameAnchors } from './ref.js';
+import { findHolding, keepNewest, MAX_KEPT, resolvedAnchorsSince, sameAnchors } from './anchored-outcomes.js';
 
 /** Whether a branch passed, with the anchors that outcome depends on. */
 interface Verdict {
@@ -60,15 +60,5 @@ export function getCachedValidationResult(report: Report, schema: unknown, json:
   if (stored === undefined || typeof stored === 'boolean') {
     return stored;
   }
-  for (let i = stored.length - 1; i >= 0; i--) {
-    const { anchors, passed } = stored[i];
-    if (anchors === undefined) {
-      return passed;
-    }
-    if (anchorsHold(report, anchors)) {
-      replayAnchorReads(report, anchors);
-      return passed;
-    }
-  }
-  return undefined;
+  return findHolding(report, stored)?.passed;
 }

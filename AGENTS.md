@@ -60,6 +60,7 @@ src/                  # Library source (TypeScript, ESM)
     combinators.ts    # allOf, anyOf, oneOf, not, if/then/else validators
     unevaluated.ts    # unevaluatedItems/unevaluatedProperties validators and their fast-validator compilers
     collect-evaluated.ts # The interpreter's collection of evaluated properties and items (collectEvaluated)
+    anchored-outcomes.ts # Outcomes kept with the anchors they depend on: recording, lookup and the bounded lists
     branch-verdicts.ts # Which anyOf/oneOf/if/contains branches passed for a value, kept for the collection of evaluated properties and items
     ref.ts            # $dynamicRef/$recursiveRef resolution helpers, legacy $ref chain walker (walkLegacyRef)
     result-reuse.ts   # Reuse of results for repeated subschemas: memo entry, lookup and store helpers, and the maxRepeatedChecks count

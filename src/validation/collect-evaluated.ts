@@ -1,22 +1,14 @@
 import type { JsonSchemaInternal } from '../json-schema-versions.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
-import type { ResolvedAnchors } from './ref.js';
+import type { ResolvedAnchors } from './anchored-outcomes.js';
 
 import { Report } from '../report.js';
 import { DEFAULT_MAX_RECURSION_DEPTH } from '../utils/constants.js';
 import { compileSchemaRegex } from '../utils/schema-regex.js';
 import { isObject } from '../utils/what-is.js';
+import { findHolding, keepNewest, MAX_KEPT, resolvedAnchorsSince, sameAnchors } from './anchored-outcomes.js';
 import { getCachedValidationResult } from './branch-verdicts.js';
-import {
-  anchorsHold,
-  enteredScope,
-  MAX_KEPT,
-  replayAnchorReads,
-  reportScope,
-  resolvedAnchorsSince,
-  resolveDynamicRef,
-  resolveRecursiveRef,
-} from './ref.js';
+import { enteredScope, reportScope, resolveDynamicRef, resolveRecursiveRef } from './ref.js';
 
 // ---------------------------------------------------------------------------
 // collectEvaluated — unified traversal for unevaluatedItems / unevaluatedProperties
@@ -29,6 +21,8 @@ interface AnchoredVisit {
   readonly anchors: ResolvedAnchors;
   readonly depthErrors: number;
 }
+
+const sameVisitAnchors = (a: AnchoredVisit, b: AnchoredVisit): boolean => sameAnchors(a.anchors, b.anchors);
 
 /** The number of depth errors a visit led to, or one entry for each set of anchors it was made under, oldest first. */
 type Visit = number | AnchoredVisit[];
@@ -216,9 +210,8 @@ export function collectEvaluated(
   } else if (Array.isArray(earlier)) {
     if (earlier.length === MAX_KEPT) {
       report.countRepeatedCheck();
-      earlier.shift();
     }
-    earlier.push({ anchors, depthErrors });
+    keepNewest(earlier, { anchors, depthErrors }, sameVisitAnchors);
   } else {
     visits[depth] = [{ anchors, depthErrors }];
   }
@@ -231,14 +224,7 @@ function replayVisit(
   visits: AnchoredVisit[],
   rootScope: JsonSchemaInternal | undefined
 ): number | undefined {
-  for (let i = 0; i < visits.length; i++) {
-    const { anchors, depthErrors } = visits[i];
-    if (anchorsHold(report, anchors, rootScope)) {
-      replayAnchorReads(report, anchors);
-      return depthErrors;
-    }
-  }
-  return undefined;
+  return findHolding(report, visits, rootScope)?.depthErrors;
 }
 
 /**

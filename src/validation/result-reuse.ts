@@ -1,9 +1,10 @@
 import type { JsonSchemaInternal } from '../json-schema-versions.js';
 import type { Report } from '../report.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
-import type { ResolvedAnchors } from './ref.js';
+import type { ResolvedAnchors } from './anchored-outcomes.js';
 
-import { anchorsHold, keepNewest, replayAnchorReads, reportScope, resolvedAnchorsSince, sameAnchors } from './ref.js';
+import { holdsAndReplays, keepNewest, resolvedAnchorsSince, sameAnchors } from './anchored-outcomes.js';
+import { reportScope } from './ref.js';
 import { queueUndecided } from './settle-formats.js';
 import { stopsAtError } from './shared.js';
 
@@ -91,9 +92,10 @@ function runKind(ctx: ZSchemaBase, report: Report, json: unknown): RunKind {
  * Whether `report` can use the earlier result `entry` for `json`: everything it depends on has to match. That is the
  * remaining data depth (objects and arrays only, because a primitive has no nested levels), the root meta-schema, and
  * the anchors the stacks give to the names the run resolved. An invalid result is usable only in a validity-only report,
- * because any other report needs the details rebuilt.
+ * because any other report needs the details rebuilt. A `true` answer records those names again, so call it only for a
+ * result that is then applied.
  */
-function isUsable(
+function useIfUsable(
   entry: ResultMemoEntry,
   report: Report,
   json: unknown,
@@ -107,11 +109,11 @@ function isUsable(
   ) {
     return false;
   }
-  return entry.anchors === undefined || anchorsHold(report, entry.anchors, rootScope);
+  return holdsAndReplays(report, entry.anchors, rootScope);
 }
 
-/** The newest of the stored results that `report` can use. */
-function findUsable(
+/** The newest of the stored results that `report` can use, with its anchor names recorded again. */
+function useNewestUsable(
   stored: ResultMemoEntry | ResultMemoEntry[],
   report: Report,
   json: unknown,
@@ -119,10 +121,10 @@ function findUsable(
   rootScope: JsonSchemaInternal | undefined
 ): ResultMemoEntry | undefined {
   if (!Array.isArray(stored)) {
-    return isUsable(stored, report, json, rootMeta, rootScope) ? stored : undefined;
+    return useIfUsable(stored, report, json, rootMeta, rootScope) ? stored : undefined;
   }
   for (let i = stored.length - 1; i >= 0; i--) {
-    if (isUsable(stored[i], report, json, rootMeta, rootScope)) {
+    if (useIfUsable(stored[i], report, json, rootMeta, rootScope)) {
       return stored[i];
     }
   }
@@ -205,12 +207,8 @@ export function reuseOrStart(
   run.results ??= {};
   const memos = typeof ctx.options.customValidator === 'function' ? locationOf(run.results, report) : run.results;
   const stored = memos[kind]?.get(schema)?.get(json);
-  const entry = stored === undefined ? undefined : findUsable(stored, report, json, rootMeta, rootScope);
+  const entry = stored === undefined ? undefined : useNewestUsable(stored, report, json, rootMeta, rootScope);
   if (entry !== undefined) {
-    if (entry.anchors !== undefined) {
-      // an enclosing run that gets stored depends on these names too
-      replayAnchorReads(report, entry.anchors);
-    }
     if (entry.outcome === 'invalid') {
       report.addValidityFailure();
     } else if (entry.outcome === 'unsettled') {

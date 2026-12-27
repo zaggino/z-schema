@@ -391,7 +391,6 @@ function recurseArray(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIntern
   // one is. With nothing to validate it can be -1 for the length of the loops, where nothing reads it.
   if (report.dataDepthLeft === 0 && arrayDescends(schema, prefixItems)) {
     report.exceedDataDepth();
-    return;
   }
   report.dataDepthLeft--;
   if (prefixItems) {
@@ -504,7 +503,6 @@ function recurseObject(
   // "properties" names or a pattern matches. As in recurseArray, the count goes down for the loop either way.
   if (report.dataDepthLeft === 0 && keys.length > 0 && (checkAdditional || anyKeyHasSchema(keys, p, ppCompiled))) {
     report.exceedDataDepth();
-    return;
   }
   report.dataDepthLeft--;
 

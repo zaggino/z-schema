@@ -343,8 +343,9 @@ export class Report {
   validateOptions: ValidateOptions = {};
   /**
    * How `addCustomError` records an error: `'eager'` builds the full detail, `'deferred'` records a cheap
-   * {@link PendingError}, and `'validity'` records one shared placeholder whose details are never adopted. Only
-   * JSON-validation sub-reports leave `'eager'`, through {@link Report.createSubReport}.
+   * {@link PendingError}, and `'validity'` records a placeholder whose details are never adopted: one shared object,
+   * or with a `customValidator` a copy for each error. Only JSON-validation sub-reports leave `'eager'`, through
+   * {@link Report.createSubReport}.
    *
    * @internal
    */
@@ -395,8 +396,8 @@ export class Report {
    *
    * @internal
    */
-  exceedDataDepth(): void {
-    this.throwLimitExceeded('MAX_DATA_DEPTH_EXCEEDED', resolveMaxDataDepth(this.options.maxDataDepth));
+  exceedDataDepth(): never {
+    this.throwLimitExceeded('MAX_DATA_DEPTH_EXCEEDED', resolveMaxDataDepth(this.options.maxDataDepth), false);
   }
 
   /**
@@ -420,15 +421,14 @@ export class Report {
   countRepeatedCheck(): void {
     const { run } = this;
     if (++run.repeatedChecks > run.maxRepeatedChecks) {
-      this.throwLimitExceeded('MAX_REPEATED_CHECKS_EXCEEDED', run.maxRepeatedChecks);
+      this.throwLimitExceeded('MAX_REPEATED_CHECKS_EXCEEDED', run.maxRepeatedChecks, true);
     }
   }
 
-  private throwLimitExceeded(code: ErrorCode, limit: number): never {
+  /** @param withChildKeys - Whether the data path includes the child that each sub-report was created for. */
+  private throwLimitExceeded(code: ErrorCode, limit: number, withChildKeys: boolean): never {
     let path = this.path.slice();
     let schemaPath = this.schemaPath.slice();
-    // the data depth details leave out the child that a sub-report was created for
-    const withChildKeys = code === 'MAX_REPEATED_CHECKS_EXCEEDED';
     let { childKey } = this;
     for (let parent = this.parentReport; parent !== undefined; parent = parent.parentReport) {
       if (withChildKeys && childKey !== undefined) {
@@ -463,10 +463,9 @@ export class Report {
 
   /**
    * Creates a sub-report for a JSON-validation branch. Its errors are only observed through `.errors.length`,
-   * `hasError`, or as `inner` of a parent error, so it records them as `'deferred'` pending errors, or as
-   * `'validity'` placeholders once the parent is validity-only or the validation has built as many error details as
-   * it may. A `customValidator` may read `report.errors`, so with one set it is `'eager'` instead of `'deferred'`, and
-   * the used-up budget makes it `'validity'` only for a schema with repeated subschemas: only that mode reuses invalid
+   * `hasError`, or as `inner` of a parent error, so it is `'deferred'`, or `'eager'` with a `customValidator`, which
+   * may read `report.errors`. It is `'validity'` when the parent is, or when the error-detail budget is used up; with a
+   * `customValidator` the budget counts only for a schema with repeated subschemas, as only that mode reuses invalid
    * results.
    *
    * @param childKey - The index or property name of the validated value when `parent.path` stops at its container.
@@ -475,19 +474,18 @@ export class Report {
   static createSubReport(parent: Report, childKey?: number | string): Report {
     const report = new Report(parent);
     report.childKey = childKey;
-    if (typeof parent.options.customValidator !== 'function') {
-      report.detailMode = parent.detailMode === 'validity' || parent.budgetUsed() ? 'validity' : 'deferred';
-      return report;
-    }
-    if (parent.run.reuses) {
+    const hasHook = typeof parent.options.customValidator === 'function';
+    if (hasHook && parent.run.reuses) {
       // an async callback of this report runs when the parent's path no longer points here
       report.baseDataPath = parent.getFullDataPath();
       if (childKey !== undefined) {
         report.baseDataPath.push(childKey);
       }
     }
-    if (parent.detailMode === 'validity' || (parent.run.reuses && parent.budgetUsed())) {
+    if (parent.detailMode === 'validity' || ((!hasHook || parent.run.reuses) && parent.budgetUsed())) {
       report.detailMode = 'validity';
+    } else if (!hasHook) {
+      report.detailMode = 'deferred';
     }
     return report;
   }
@@ -809,7 +807,13 @@ export class Report {
     // a customValidator gets this report and may write to its errors, so it gets a copy it can change
     this.errors.push(
       typeof this.options.customValidator === 'function'
-        ? { ...VALIDITY_FAILURE, params: [], schemaPath: [] }
+        ? {
+            message: VALIDITY_FAILURE.message,
+            code: VALIDITY_FAILURE.code,
+            params: [],
+            path: VALIDITY_FAILURE.path,
+            schemaPath: [],
+          }
         : VALIDITY_FAILURE
     );
     this.errorCount++;

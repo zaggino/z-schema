@@ -3,7 +3,7 @@ import type { JsonSchemaInternal } from '../json-schema-versions.js';
 import type { Report } from '../report.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
 import type { BuildState, Check } from './fast-shared.js';
-import type { FormatTask } from './settle-formats.js';
+import type { FormatOutcome, FormatTask } from './settle-formats.js';
 
 import { isSyncBuiltInFormatValidator, resolveFormatValidator } from '../format-validators.js';
 import { decodeBase64, isValidBase64 } from '../utils/base64.js';
@@ -148,6 +148,31 @@ function queueFormatTask(report: Report, schema: JsonSchemaInternal, json: unkno
   });
 }
 
+function applyFormatOutcome(report: Report, schema: JsonSchemaInternal, json: unknown, outcome: FormatOutcome): void {
+  switch (outcome.kind) {
+    case 'settled': {
+      if (!outcome.valid) {
+        addFormatError(report, schema, json);
+      }
+      break;
+    }
+    case 'thrown': {
+      throw outcome.error;
+    }
+    case 'waiting': {
+      queueUndecided(report);
+      break;
+    }
+    case 'shared': {
+      queueFormatTask(report, schema, json, outcome.task);
+      break;
+    }
+    default: {
+      outcome satisfies never;
+    }
+  }
+}
+
 /** Marker returned by `decideFormat`: the format is asserted, unknown, and that is an error. */
 const UNKNOWN_FORMAT_FAILS = Symbol('unknownFormatFails');
 
@@ -222,26 +247,7 @@ export function formatValidator(ctx: ZSchemaBase, report: Report, schema: JsonSc
   }
   const known = knownOutcome(report.run, formatValidatorFn, json);
   if (known !== undefined) {
-    switch (known.kind) {
-      case 'settled': {
-        if (!known.valid) {
-          addFormatError(report, schema, json);
-        }
-        break;
-      }
-      case 'thrown': {
-        throw known.error;
-      }
-      case 'waiting': {
-        queueUndecided(report);
-        break;
-      }
-      case 'shared': {
-        queueFormatTask(report, schema, json, known.task);
-        break;
-      }
-      // no default
-    }
+    applyFormatOutcome(report, schema, json, known);
     return;
   }
   let task: FormatTask;
@@ -269,12 +275,7 @@ export function formatValidator(ctx: ZSchemaBase, report: Report, schema: JsonSc
       void settled.then(done);
     };
   }
-  const own = recordTask(report.run, formatValidatorFn, json, task);
-  if (own === undefined) {
-    queueUndecided(report);
-  } else {
-    queueFormatTask(report, schema, json, own);
-  }
+  applyFormatOutcome(report, schema, json, recordTask(report.run, formatValidatorFn, json, task));
 }
 
 export function compileFormat(state: BuildState, node: JsonSchemaInternal, checks: Check[]): void {

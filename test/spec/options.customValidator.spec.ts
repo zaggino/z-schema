@@ -3,6 +3,7 @@ import type { Report } from '../../src/report.ts';
 import type { ZSchemaOptions } from '../../src/z-schema-options.ts';
 
 import { ZSchema } from '../../src/z-schema.ts';
+import { manyPaths } from '../lib/shared-schema-shapes.ts';
 
 /** Trims the string properties named by the `trim` keyword of the schema. */
 const trimStrings = (_report: Report, schema: unknown, json: unknown) => {
@@ -110,17 +111,9 @@ describe('customValidator option: changing the value', () => {
   });
 });
 
-// Each level reaches the one below twice, so the leaf is a subschema that many paths lead to.
-const manyPaths = (leaf: Record<string, unknown>, levels = 10) => {
-  const $defs: Record<string, JsonSchema> = { L0: tagged({ tag: 'leaf', ...leaf }) };
-  for (let i = 1; i <= levels; i++) {
-    const below = { $ref: `#/$defs/L${i - 1}` };
-    $defs[`L${i}`] = { allOf: [below, below] };
-  }
-  return { $defs, top: { $ref: `#/$defs/L${levels}` } };
-};
+const taggedPaths = (leaf: Record<string, unknown>) => manyPaths(tagged({ tag: 'leaf', ...leaf }), 10);
 
-/** A custom validator that records the data path and value of every call for the leaf of `manyPaths`. */
+/** A custom validator that records the data path and value of every call for the leaf of `taggedPaths`. */
 const leafRecorder = (onLeaf?: (report: Report, json: unknown) => void) => {
   const calls: Array<{ path: string; json: unknown }> = [];
   const customValidator = (report: Report, schema: unknown, json: unknown) => {
@@ -143,7 +136,7 @@ describe('customValidator option: a subschema that many paths lead to', () => {
   it.each(['draft-07', 'draft2020-12'] as const)(
     'calls it once for equal strings at each position in %s',
     (version) => {
-      const { $defs, top } = manyPaths({ type: 'string' });
+      const { $defs, top } = taggedPaths({ type: 'string' });
       const key = version === 'draft-07' ? 'definitions' : '$defs';
       const schema = JSON.parse(JSON.stringify({ [key]: $defs, items: top }).replaceAll('$defs', key)) as JsonSchema;
       const { calls, validator } = leafCalls({ version });
@@ -158,7 +151,7 @@ describe('customValidator option: a subschema that many paths lead to', () => {
     ['unevaluatedItems', ['x', 'x'], (top) => ({ unevaluatedItems: top })],
     ['unevaluatedProperties', { a: 'x', b: 'x' }, (top) => ({ unevaluatedProperties: top })],
   ])('calls it once for each of two equal values under %s', (_keyword, data, wrap) => {
-    const { $defs, top } = manyPaths({ type: 'string' });
+    const { $defs, top } = taggedPaths({ type: 'string' });
     const { calls, validator } = leafCalls();
 
     expect(validator.validate(data, tagged({ $defs, ...wrap(top) })).valid).toBe(true);
@@ -166,7 +159,7 @@ describe('customValidator option: a subschema that many paths lead to', () => {
   });
 
   it('calls it at each position when a branch continues after an async format', async () => {
-    const { $defs, top } = manyPaths({ type: 'string' });
+    const { $defs, top } = taggedPaths({ type: 'string' });
     const { calls, customValidator } = leafRecorder();
     const validator = ZSchema.create({ async: true, safe: true, customValidator });
     validator.registerFormat('later', () => Promise.resolve(true));
@@ -177,7 +170,7 @@ describe('customValidator option: a subschema that many paths lead to', () => {
   });
 
   it('calls it once at each location of one object', () => {
-    const { $defs, top } = manyPaths({ type: 'object' });
+    const { $defs, top } = taggedPaths({ type: 'object' });
     const { calls, validator } = leafCalls();
     const shared = {};
 
@@ -186,7 +179,7 @@ describe('customValidator option: a subschema that many paths lead to', () => {
   });
 
   it('calls it once for each property name', () => {
-    const { $defs, top } = manyPaths({ type: 'string' });
+    const { $defs, top } = taggedPaths({ type: 'string' });
     const { calls, validator } = leafCalls();
     const names = Array.from({ length: 50 }, (_, i) => `p${i}`);
     const data = Object.fromEntries(names.map((name) => [name, 1]));
@@ -196,7 +189,7 @@ describe('customValidator option: a subschema that many paths lead to', () => {
   });
 
   it('keeps a value it changed in an object that two paths share', () => {
-    const { $defs, top } = manyPaths({ type: 'object', properties: { name: { type: 'string', maxLength: 3 } } });
+    const { $defs, top } = taggedPaths({ type: 'object', properties: { name: { type: 'string', maxLength: 3 } } });
     const { calls, validator } = leafCalls({}, (_report, json) => {
       const holder = json as { name: string };
       holder.name = holder.name.trim();
@@ -209,7 +202,7 @@ describe('customValidator option: a subschema that many paths lead to', () => {
   });
 
   it('reports only the location it fails', () => {
-    const { $defs, top } = manyPaths({ type: 'string' });
+    const { $defs, top } = taggedPaths({ type: 'string' });
     const { validator } = leafCalls({}, (report) => {
       if (report.getPath() === '#/1') {
         report.addCustomError('PATTERN', 'rejected');
@@ -238,7 +231,7 @@ describe('customValidator option: a subschema that many paths lead to', () => {
       },
     });
     const failing = Array.from({ length: 12 }, () => ({ type: 'number' }));
-    const { $defs, top } = manyPaths({});
+    const { $defs, top } = taggedPaths({});
     const schema = tagged({
       $defs,
       allOf: [top, { anyOf: [...failing, { type: 'string' }] }, { anyOf: [{ tag: 'first' }, { tag: 'second' }] }],

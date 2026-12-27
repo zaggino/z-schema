@@ -4,17 +4,9 @@ import type { ZSchemaOptions } from '../../src/z-schema-options.ts';
 import { describe, expect, it } from 'vitest';
 
 import { ZSchema } from '../../src/z-schema.ts';
+import { manyPaths } from '../lib/shared-schema-shapes.ts';
 
-/** `levels` definitions, each listing the previous one twice, so that many paths meet at each. */
-function manyPaths(leaf: JsonSchema, levels = 8) {
-  const $defs: Record<string, JsonSchema> = { d0: leaf };
-  for (let i = 1; i <= levels; i++) {
-    $defs[`d${i}`] = { allOf: [{ $ref: `#/$defs/d${i - 1}` }, { $ref: `#/$defs/d${i - 1}` }] };
-  }
-  return { $defs, top: { $ref: `#/$defs/d${levels}` } };
-}
-
-const { $defs, top } = manyPaths({ format: 'later' });
+const { $defs, top } = manyPaths({ format: 'later' }, 8);
 
 function setup(options: ZSchemaOptions = {}, later: (value: unknown) => unknown = (value) => Promise.resolve(!value)) {
   const calls: unknown[] = [];
@@ -378,7 +370,7 @@ describe('async formats in shared definitions', () => {
       }
       return true;
     });
-    const many = manyPaths({ format: 'trimmed' });
+    const many = manyPaths({ format: 'trimmed' }, 8);
     const schema = { $defs: many.$defs, allOf: [{ title: 'trim' }, { properties: { name: many.top } }] };
 
     const { valid: passed } = await validator.validate({ name: ' x ' }, schema);
@@ -564,7 +556,7 @@ describe('async formats in shared definitions', () => {
       return Promise.resolve(true);
     });
     try {
-      const many = manyPaths({ format: 'shared-global' });
+      const many = manyPaths({ format: 'shared-global' }, 8);
       const validator = ZSchema.create({ async: true, safe: true });
 
       const { valid: passed } = await validator.validate('x', { $defs: many.$defs, ...many.top });
@@ -596,7 +588,7 @@ describe('async formats in shared definitions', () => {
     const { calls, validator } = setup(trimmed ? { customValidator: trimHook } : {}, (value) =>
       Promise.resolve(value === 'x')
     );
-    const { $defs: shared, top: sharedTop } = manyPaths({ type: 'object' });
+    const { $defs: shared, top: sharedTop } = manyPaths({ type: 'object' }, 8);
     const resources: Record<string, JsonSchema> = {
       generic: {
         $id: 'http://e/generic',

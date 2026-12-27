@@ -1,3 +1,4 @@
+import type { JsonSchema } from '../../src/json-schema-versions.ts';
 import type { ZSchemaOptions } from '../../src/z-schema-options.ts';
 
 export type Version = NonNullable<ZSchemaOptions['version']>;
@@ -43,6 +44,16 @@ export const SHAPES: Shape[] = [
   { name: 'items', from: 0, descends: 'items', level: (p, q) => ({ items: p(), allOf: [{ items: q() }] }) },
   { name: '$ref with a sibling', from: 2, level: (p, q) => ({ ...p(), allOf: [q()] }) },
 ];
+
+/** `levels` definitions over `leaf`, each listing the previous one twice, so that many paths meet at each. */
+export const manyPaths = (leaf: JsonSchema, levels: number) => {
+  const $defs: Record<string, JsonSchema> = { L0: leaf };
+  for (let i = 1; i <= levels; i++) {
+    const below = { $ref: `#/$defs/L${i - 1}` };
+    $defs[`L${i}`] = { allOf: [below, below] };
+  }
+  return { $defs, top: { $ref: `#/$defs/L${levels}` } };
+};
 
 export const leafOf = (kind: Kind): Record<string, unknown> => ({
   type: kind,
