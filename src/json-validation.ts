@@ -762,7 +762,7 @@ export function validate(
     const applySiblingKeywordsWithRecursiveRef = isModernDraft(ctx.options.version);
 
     if (applySiblingKeywordsWithRecursiveRef) {
-      const recursiveRefTarget = resolveRecursiveRef(schema, report.readRecursiveAnchors());
+      const recursiveRefTarget = resolveRecursiveRef(schema, report);
 
       if (recursiveRefTarget) {
         validate(ctx, report, recursiveRefTarget, json);
@@ -777,7 +777,7 @@ export function validate(
     const applySiblingKeywordsWithDynamicRef = ctx.options.version === 'draft2020-12';
 
     if (applySiblingKeywordsWithDynamicRef) {
-      const dynamicRefTarget = resolveDynamicRef(schema, report.readDynamicScope());
+      const dynamicRefTarget = resolveDynamicRef(schema, report);
 
       if (dynamicRefTarget === undefined) {
         report.addError('REF_UNRESOLVED', [schema.$dynamicRef], undefined, schema);

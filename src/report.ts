@@ -39,11 +39,14 @@ export interface ValidationRun {
   /** Results of repeated subschemas; created on first use. */
   results: StoredResults | undefined;
   /**
-   * Counts every point where a result can depend on the dynamic scope or recursive anchor stacks: resolving a
-   * `$recursiveRef` or `$dynamicRef`, collecting annotations for `unevaluated*`, and reusing a result that depends on
-   * them. A run during which it did not change gives the same result under any stacks.
+   * The anchor names that references resolved against the dynamic scope or recursive anchor stacks, each with the value
+   * `anchorReadCount` had at its last resolution: a run resolved the names with a value above the count at its start.
+   * Created by the first run whose result may be stored.
    */
-  stackReads: number;
+  anchorReads: Map<string, number> | undefined;
+  anchorReadCount: number;
+  /** The `$dynamicAnchor` each scope has under a name, `null` for none; created on first use. */
+  anchorTargets: Map<JsonSchemaInternal, Map<string, JsonSchemaInternal | null>> | undefined;
 }
 
 /** Stands in for every detail a validity-only report records. */
@@ -327,8 +330,10 @@ function areParamsSafe(params: ErrorParam[]): boolean {
 const newRun = (limit: number): ValidationRun => ({
   built: 0,
   limit,
-  stackReads: 0,
   results: undefined,
+  anchorReads: undefined,
+  anchorReadCount: 0,
+  anchorTargets: undefined,
 });
 
 export class Report {
@@ -474,6 +479,7 @@ export class Report {
    */
   endRun(): void {
     this.run.results = undefined;
+    this.run.anchorTargets = undefined;
   }
 
   /**
@@ -767,25 +773,13 @@ export class Report {
   }
 
   /**
-   * The dynamic scope stack, for resolving a `$dynamicRef` or collecting annotations. Counts the read, so a stored
-   * result knows it depends on the stack.
+   * Records that a reference resolved `name`, so a stored result knows which anchors it depends on.
    *
    * @internal
    */
-  readDynamicScope(): JsonSchemaInternal[] {
-    this.run.stackReads++;
-    return this.__$dynamicScopeStack;
-  }
-
-  /**
-   * The recursive anchor stack, for resolving a `$recursiveRef` or collecting annotations. Counts the read, so a
-   * stored result knows it depends on the stack.
-   *
-   * @internal
-   */
-  readRecursiveAnchors(): JsonSchemaInternal[] {
-    this.run.stackReads++;
-    return this.__$recursiveAnchorStack;
+  recordAnchorRead(name: string): void {
+    const { run } = this;
+    run.anchorReads?.set(name, ++run.anchorReadCount);
   }
 
   addCustomError(

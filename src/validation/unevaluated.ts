@@ -387,7 +387,7 @@ function collectFromNode(
 
   // $recursiveRef
   const recursiveTarget = currentSchema.__$recursiveRefResolved
-    ? resolveRecursiveRef(currentSchema, report.readRecursiveAnchors())
+    ? resolveRecursiveRef(currentSchema, report)
     : undefined;
   if (
     recursiveTarget &&
@@ -398,9 +398,7 @@ function collectFromNode(
   }
 
   // $dynamicRef
-  const dynamicTarget = currentSchema.__$dynamicRefResolved
-    ? resolveDynamicRef(currentSchema, report.readDynamicScope())
-    : undefined;
+  const dynamicTarget = currentSchema.__$dynamicRefResolved ? resolveDynamicRef(currentSchema, report) : undefined;
   if (
     dynamicTarget &&
     dynamicTarget !== currentSchema &&

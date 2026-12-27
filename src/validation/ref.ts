@@ -1,4 +1,5 @@
 import type { JsonSchemaInternal } from '../json-schema-versions.js';
+import type { Report } from '../report.js';
 
 import { findId, getId } from '../json-schema.js';
 import { getRemotePath } from '../utils/uri.js';
@@ -28,29 +29,71 @@ export const findDynamicAnchorInScope = (scopeSchema: JsonSchemaInternal, anchor
   }
 };
 
+/** `findDynamicAnchorInScope`, remembered for the validation: it walks the whole scope. */
+function anchorInScope(report: Report, scope: JsonSchemaInternal, name: string): JsonSchemaInternal | undefined {
+  // a customValidator may change the schema during the validation
+  if (typeof report.options.customValidator === 'function') {
+    return findDynamicAnchorInScope(scope, name);
+  }
+  const { run } = report;
+  run.anchorTargets ??= new Map();
+  const targets = run.anchorTargets;
+  let ofScope = targets.get(scope);
+  if (ofScope === undefined) {
+    ofScope = new Map();
+    targets.set(scope, ofScope);
+  }
+  let target = ofScope.get(name);
+  if (target === undefined) {
+    target = findDynamicAnchorInScope(scope, name) ?? null;
+    ofScope.set(name, target);
+  }
+  return target ?? undefined;
+}
+
+/** The key under which a `$recursiveRef` records its resolution; a `$dynamicAnchor` cannot be empty. */
+export const RECURSIVE_ANCHOR = '';
+
+/**
+ * The anchor the current stacks of `report` give `name`: the outermost recursive anchor, or the first dynamic scope
+ * that has a `$dynamicAnchor` of that name.
+ * @param innermost - A scope to search after those on the stack.
+ */
+export function findOuterAnchor(
+  report: Report,
+  name: string,
+  innermost?: JsonSchemaInternal
+): JsonSchemaInternal | undefined {
+  if (name === RECURSIVE_ANCHOR) {
+    return report.__$recursiveAnchorStack[0];
+  }
+  const scopes = report.__$dynamicScopeStack;
+  for (let i = 0; i < scopes.length; i++) {
+    const target = anchorInScope(report, scopes[i], name);
+    if (target) {
+      return target;
+    }
+  }
+  return innermost === undefined ? undefined : anchorInScope(report, innermost, name);
+}
+
 // ---------------------------------------------------------------------------
 // $recursiveRef resolution
 // ---------------------------------------------------------------------------
 
 /**
- * Resolves the effective target for a $recursiveRef, walking the recursive anchor stack.
+ * Resolves the effective target for a $recursiveRef from the recursive anchor stack of `report`.
  */
-export const resolveRecursiveRef = (
-  schema: JsonSchemaInternal,
-  recursiveAnchorStack: JsonSchemaInternal[]
-): JsonSchemaInternal | undefined => {
+export const resolveRecursiveRef = (schema: JsonSchemaInternal, report: Report): JsonSchemaInternal | undefined => {
   const resolved = schema.__$recursiveRefResolved;
   if (!resolved) {
     return undefined;
   }
-  let target = resolved;
-  if (typeof target === 'object' && target.$recursiveAnchor === true) {
-    const dynamicTarget = recursiveAnchorStack[0];
-    if (dynamicTarget) {
-      target = dynamicTarget;
-    }
+  if (typeof resolved === 'object' && resolved.$recursiveAnchor === true) {
+    report.recordAnchorRead(RECURSIVE_ANCHOR);
+    return findOuterAnchor(report, RECURSIVE_ANCHOR) ?? resolved;
   }
-  return target;
+  return resolved;
 };
 
 // ---------------------------------------------------------------------------
@@ -58,29 +101,22 @@ export const resolveRecursiveRef = (
 // ---------------------------------------------------------------------------
 
 /**
- * Resolves the effective target for a $dynamicRef, walking the dynamic scope stack.
+ * Resolves the effective target for a $dynamicRef from the dynamic scope stack of `report`.
  */
 export const resolveDynamicRef = (
   schema: JsonSchemaInternal,
-  dynamicScopeStack: JsonSchemaInternal[]
+  report: Report
 ): JsonSchemaInternal | boolean | undefined => {
   const resolved = schema.__$dynamicRefResolved as JsonSchemaInternal | boolean | undefined;
   if (resolved === undefined || !schema.$dynamicRef) {
     return resolved;
   }
-  let target = resolved;
   const anchorName = getDynamicRefAnchorName(schema.$dynamicRef);
-  if (anchorName && typeof target === 'object' && target.$dynamicAnchor === anchorName) {
-    for (let scopeIdx = 0; scopeIdx < dynamicScopeStack.length; scopeIdx++) {
-      const scopeSchema = dynamicScopeStack[scopeIdx];
-      const scopedTarget = findDynamicAnchorInScope(scopeSchema, anchorName);
-      if (scopedTarget) {
-        target = scopedTarget;
-        break;
-      }
-    }
+  if (anchorName && typeof resolved === 'object' && resolved.$dynamicAnchor === anchorName) {
+    report.recordAnchorRead(anchorName);
+    return findOuterAnchor(report, anchorName) ?? resolved;
   }
-  return target;
+  return resolved;
 };
 
 // ---------------------------------------------------------------------------

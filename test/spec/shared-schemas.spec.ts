@@ -475,3 +475,184 @@ describe('evaluated keys of definitions shared by many paths', () => {
     }
   });
 });
+
+// `gen` accepts anything by its own anchor; `str` and `num` move its reference to theirs.
+const anchored = (
+  allOf: object[],
+  extra: Record<string, unknown> = {},
+  constraint = (type: string): object => ({ type })
+): object => {
+  const override = (name: string, type: string) => ({
+    $id: `http://e/${name}`,
+    $ref: 'http://e/gen',
+    $defs: {
+      x: { $dynamicAnchor: 'x', ...constraint(type) },
+      w1: { $ref: 'http://e/gen' },
+      w2: { $ref: 'http://e/gen' },
+    },
+  });
+  const $defs: Record<string, unknown> = {
+    gen: {
+      $id: 'http://e/gen',
+      $dynamicRef: '#x',
+      format: 'count',
+      $defs: { x: { $dynamicAnchor: 'x' } },
+    },
+    str: override('str', 'string'),
+    num: override('num', 'number'),
+    p0: {},
+    ...extra,
+  };
+  // enough paths meet in this chain for the schema to get its reuse marks
+  for (let i = 1; i <= 8; i++) {
+    $defs[`p${i}`] = {
+      allOf: [{ $ref: `#/$defs/p${i - 1}` }, { $ref: `#/$defs/p${i - 1}` }],
+    };
+  }
+  return {
+    $id: 'http://e/root',
+    allOf: [...allOf, { $ref: '#/$defs/p8' }],
+    $defs,
+  };
+};
+
+const at = (ref: string) => ({ $ref: `http://e/${ref}` });
+
+// A resource that moves the references of `target` to its own anchor `x`.
+const moving = (name: string, target: string, x: object) => ({
+  $id: `http://e/${name}`,
+  $ref: `http://e/${target}`,
+  $defs: { x: { $dynamicAnchor: 'x', ...x } },
+});
+
+// A resource whose anchor `x` is in scope for `direct` and `w`.
+const scoped = (name: string, type: string) => ({
+  $id: `http://e/${name}`,
+  $defs: {
+    x: { $dynamicAnchor: 'x', type },
+    direct: at('gen'),
+    w: at('root#/$defs/outer'),
+  },
+});
+
+const recursing = (name: string, maxProperties: number) => ({
+  $id: `http://e/${name}`,
+  $recursiveAnchor: true,
+  maxProperties,
+  $ref: 'http://e/gen',
+});
+
+describe('definitions reached under different dynamic scopes', () => {
+  it('runs a definition once for each target its reference moves to', () => {
+    const paths = ['str#/$defs/w1', 'num#/$defs/w1', 'str#/$defs/w2', 'num#/$defs/w2'].map(at);
+    // both targets accept the value: an invalid result is validated again to build its details
+    const schema = anchored(paths, {}, () => ({}));
+    const { counter, validator } = counting('draft2020-12', true);
+    expect(validator.validate(1, schema).valid).toBe(true);
+    counter.calls = 0;
+    validator.validate(1, schema);
+    expect(counter.calls).toBe(2);
+  });
+
+  it('keeps the number of runs small when every level adds a scope', () => {
+    const levels = 16;
+    const $defs: Record<string, unknown> = {
+      leaf: {
+        $id: 'http://e/leaf',
+        $dynamicRef: '#x',
+        format: 'count',
+        $defs: { x: { $dynamicAnchor: 'x', type: 'string' } },
+      },
+      a0: at('leaf'),
+    };
+    for (let i = 1; i <= levels; i++) {
+      $defs[`b${i}`] = {
+        $id: `http://e/r${i}`,
+        $ref: `http://e/root#/$defs/a${i - 1}`,
+      };
+      $defs[`a${i}`] = { allOf: [at(`root#/$defs/a${i - 1}`), at(`r${i}`)] };
+    }
+    const { counter, validator } = counting('draft2020-12', true);
+    const schema = { $id: 'http://e/root', $ref: `#/$defs/a${levels}`, $defs };
+    expect(validator.validate('x', schema).valid).toBe(true);
+    expect(counter.calls).toBeGreaterThan(0);
+    expect(counter.calls).toBeLessThan(4 * levels);
+  });
+
+  it('does not reuse a result under a scope that has an anchor the earlier run only found inside itself', () => {
+    const inner = 'root#/$defs/inner';
+    const schema = anchored([at(inner), at('str#/$defs/w')], {
+      inner: at('gen'),
+      str: {
+        $id: 'http://e/str',
+        $defs: { x: { $dynamicAnchor: 'x', type: 'string' }, w: at(inner) },
+      },
+    });
+    expect(counting('draft2020-12', true).validator.validate(1, schema).valid).toBe(false);
+  });
+
+  it('does not reuse a result that holds a reused result whose reference moves elsewhere', () => {
+    const schema = anchored([at('str#/$defs/direct'), at('str#/$defs/w'), at('num#/$defs/w')], {
+      outer: { allOf: [at('gen')] },
+      str: scoped('str', 'string'),
+      num: scoped('num', 'number'),
+    });
+    expect(counting('draft2020-12', true).validator.validate('v', schema).valid).toBe(false);
+  });
+
+  // As the first node of an `anyOf` branch, `shared` is a dynamic scope itself, so the anchor inside it counts.
+  it('keeps the result of a definition that starts a branch apart from its other results', () => {
+    const $schema = DRAFT_URIS[3];
+    const shared = {
+      $schema,
+      allOf: [{ $ref: 'http://e/gen' }],
+      $defs: {
+        own: { $id: 'http://e/own', $dynamicAnchor: 'x', type: 'string' },
+      },
+    };
+    const schema = { $schema, ...anchored([shared, { anyOf: [shared] }]) };
+    expect(counting('draft2020-12', true).validator.validate(1, schema).valid).toBe(false);
+  });
+
+  it('keeps the results of a $recursiveRef apart by the outer anchor', () => {
+    const schema = {
+      $id: 'http://e/root',
+      allOf: [at('num'), at('str'), { $ref: '#/$defs/p8' }],
+      $defs: {
+        gen: {
+          $id: 'http://e/gen',
+          $recursiveAnchor: true,
+          properties: { next: { $recursiveRef: '#' } },
+        },
+        num: recursing('num', 2),
+        str: recursing('str', 1),
+        p0: {},
+        ...Object.fromEntries(
+          Array.from({ length: 8 }, (_, i) => [
+            `p${i + 1}`,
+            { allOf: [{ $ref: `#/$defs/p${i}` }, { $ref: `#/$defs/p${i}` }] },
+          ])
+        ),
+      },
+    };
+    const { validator } = counting('draft2019-09', true);
+    expect(validator.validate({ next: { a: 1, b: 2 } }, schema).valid).toBe(false);
+  });
+
+  it('collects the evaluated properties of the target that the current scope gives', () => {
+    const schema = anchored([at('str'), at('num')], {
+      closed: {
+        $id: 'http://e/closed',
+        $dynamicRef: '#x',
+        unevaluatedProperties: false,
+        $defs: { x: { $dynamicAnchor: 'x' } },
+      },
+      str: moving('str', 'closed', { properties: { a: {} } }),
+      num: moving('num', 'closed', { properties: { b: {} } }),
+    });
+    const { validator } = counting('draft2020-12', true);
+    expect(validator.validate({ a: 1 }, schema).err?.details?.map(({ code }) => code)).toEqual([
+      'OBJECT_UNEVALUATED_PROPERTIES',
+    ]);
+  });
+});

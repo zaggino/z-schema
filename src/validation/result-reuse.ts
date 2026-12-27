@@ -2,20 +2,27 @@ import type { JsonSchemaInternal } from '../json-schema-versions.js';
 import type { Report } from '../report.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
 
+import { getId } from '../json-schema.js';
+import { findOuterAnchor } from './ref.js';
+
 /** The result of validating one data value against one repeated subschema, with the state the result depends on. */
 interface ResultMemoEntry {
   readonly depthLeft: number;
   /** The meta-schema of the root schema, which decides the vocabularies of nodes that declare none. */
   readonly rootMeta: unknown;
-  /** Whether the run read the stacks below; when it did not, the result holds under any stacks. */
-  readonly stackDependent: boolean;
-  readonly dynamicScope: readonly JsonSchemaInternal[];
-  readonly recursiveAnchors: readonly JsonSchemaInternal[];
+  /**
+   * The anchor names the run resolved, each followed by the anchor the stacks at its start gave it. `undefined` when it
+   * resolved none: the result holds under any stacks.
+   */
+  readonly anchors: ReadonlyArray<string | JsonSchemaInternal | undefined> | undefined;
   readonly valid: boolean;
 }
 
-/** Stored results by schema node and then by data value. */
-type ResultMemo = Map<object, Map<unknown, ResultMemoEntry>>;
+/** The most results kept for one node and value, for different conditions. */
+const MAX_ENTRIES = 8;
+
+/** Stored results by schema node and then by data value; an array, oldest first, once there is a second one. */
+type ResultMemo = Map<object, Map<unknown, ResultMemoEntry | ResultMemoEntry[]>>;
 
 /**
  * The kinds of runs whose results differ for the same node and value: a run on the `unevaluated*` instance
@@ -42,22 +49,10 @@ export interface RunStart {
   depthLeft: number;
   kind: RunKind;
   rootMeta: unknown;
-  stackReads: number;
+  anchorReadCount: number;
+  /** The node the run makes a dynamic scope only because it is the root of its report. */
+  rootScope: JsonSchemaInternal | undefined;
   truncations: number;
-}
-
-const EMPTY_STACK: readonly JsonSchemaInternal[] = [];
-
-function sameStack(a: readonly JsonSchemaInternal[], b: readonly JsonSchemaInternal[]): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function deferredTaskCount(report: Report): number {
@@ -83,10 +78,16 @@ function runKind(ctx: ZSchemaBase, report: Report, json: unknown): RunKind {
 /**
  * Whether `report` can use the earlier result `entry` for `json`: everything it depends on has to match. That is the
  * remaining data depth (objects and arrays only, because a primitive has no nested levels), the root meta-schema, and
- * the dynamic scope and recursive anchor stacks when the run read them. An invalid result is usable only in a
- * validity-only report, because any other report needs the details rebuilt.
+ * the anchors the stacks give to the names the run resolved. An invalid result is usable only in a validity-only report,
+ * because any other report needs the details rebuilt.
  */
-function isUsable(entry: ResultMemoEntry, report: Report, json: unknown, rootMeta: unknown): boolean {
+function isUsable(
+  entry: ResultMemoEntry,
+  report: Report,
+  json: unknown,
+  rootMeta: unknown,
+  rootScope: JsonSchemaInternal | undefined
+): boolean {
   if (
     (!entry.valid && report.detailMode !== 'validity') ||
     (entry.depthLeft !== report.dataDepthLeft && typeof json === 'object' && json !== null) ||
@@ -94,11 +95,34 @@ function isUsable(entry: ResultMemoEntry, report: Report, json: unknown, rootMet
   ) {
     return false;
   }
-  return (
-    !entry.stackDependent ||
-    (sameStack(entry.dynamicScope, report.__$dynamicScopeStack) &&
-      sameStack(entry.recursiveAnchors, report.__$recursiveAnchorStack))
-  );
+  const { anchors } = entry;
+  if (anchors !== undefined) {
+    for (let i = 0; i < anchors.length; i += 2) {
+      if (findOuterAnchor(report, anchors[i] as string, rootScope) !== anchors[i + 1]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** The newest of the stored results that `report` can use. */
+function findUsable(
+  stored: ResultMemoEntry | ResultMemoEntry[],
+  report: Report,
+  json: unknown,
+  rootMeta: unknown,
+  rootScope: JsonSchemaInternal | undefined
+): ResultMemoEntry | undefined {
+  if (!Array.isArray(stored)) {
+    return isUsable(stored, report, json, rootMeta, rootScope) ? stored : undefined;
+  }
+  for (let i = stored.length - 1; i >= 0; i--) {
+    if (isUsable(stored[i], report, json, rootMeta, rootScope)) {
+      return stored[i];
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -121,17 +145,27 @@ export function reuseOrStart(
   const kind = runKind(ctx, report, json);
   // as `validate` will see it: a node without its own meta-schema falls back to that of the root
   const rootMeta = (report.rootSchema ?? entered).__$schemaResolved;
-  const entry = run.results?.[kind]?.get(schema)?.get(json);
-  if (entry !== undefined && isUsable(entry, report, json, rootMeta)) {
-    if (entry.stackDependent) {
-      // an enclosing run that gets stored depends on the stacks too
-      run.stackReads++;
+  // `validate` adds the root of a report to the dynamic scopes when nothing else makes it one
+  const rootScope =
+    report.rootSchema === undefined && !entered.__$resourceRoot && typeof getId(entered) !== 'string'
+      ? entered
+      : undefined;
+  const stored = run.results?.[kind]?.get(schema)?.get(json);
+  const entry = stored === undefined ? undefined : findUsable(stored, report, json, rootMeta, rootScope);
+  if (entry !== undefined) {
+    const { anchors } = entry;
+    if (anchors !== undefined) {
+      // an enclosing run that gets stored depends on these names too
+      for (let i = 0; i < anchors.length; i += 2) {
+        report.recordAnchorRead(anchors[i] as string);
+      }
     }
     if (!entry.valid) {
       report.addValidityFailure();
     }
     return undefined;
   }
+  run.anchorReads ??= new Map();
   return {
     errors: report.errors.length,
     asyncTasks: report.asyncTasks.length,
@@ -139,7 +173,8 @@ export function reuseOrStart(
     depthLeft: report.dataDepthLeft,
     kind,
     rootMeta,
-    stackReads: run.stackReads,
+    anchorReadCount: run.anchorReadCount,
+    rootScope,
     truncations: report.truncations,
   };
 }
@@ -150,12 +185,41 @@ export function isRepeatedFor(schema: JsonSchemaInternal, json: unknown): boolea
   return mark !== undefined && (mark === 'all' || (typeof json === 'object' && json !== null));
 }
 
+/** The names resolved since `start`, with the anchor the stacks of `report`, as they were at `start`, give each. */
+function resolvedAnchors(report: Report, start: RunStart): ResultMemoEntry['anchors'] {
+  const { anchorReads, anchorReadCount } = report.run;
+  if (anchorReadCount === start.anchorReadCount) {
+    return undefined;
+  }
+  const anchors: Array<string | JsonSchemaInternal | undefined> = [];
+  for (const [name, readAt] of anchorReads!) {
+    if (readAt > start.anchorReadCount) {
+      anchors.push(name, findOuterAnchor(report, name, start.rootScope));
+    }
+  }
+  return anchors;
+}
+
+/** Whether both results depend on the same conditions, so that only one of them is needed. */
+function sameConditions(a: ResultMemoEntry, b: ResultMemoEntry): boolean {
+  if (a.depthLeft !== b.depthLeft || a.rootMeta !== b.rootMeta || a.anchors?.length !== b.anchors?.length) {
+    return false;
+  }
+  const length = a.anchors === undefined ? 0 : a.anchors.length;
+  for (let i = 0; i < length; i++) {
+    if (a.anchors![i] !== b.anchors![i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Stores the result of a run that began at `start`, unless the run queued async tasks. A run without new errors is
  * stored as valid, but not when the report was truncated during it, because that can hide errors. A run with new errors
  * is stored as invalid, truncated or not, and only in a validity-only report: any other report needs the details
- * rebuilt. An earlier entry for the value is replaced: a run follows a missed lookup, or a nested run of the same node
- * stored first, and in both cases the newer result is correct for its own conditions.
+ * rebuilt. An earlier entry with the same conditions is replaced, as after a nested run of the same node. Past
+ * `MAX_ENTRIES` sets of conditions, the oldest entry is dropped.
  */
 export function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
   if (report.asyncTasks.length !== start.asyncTasks || deferredTaskCount(report) !== start.deferredTasks) {
@@ -178,13 +242,27 @@ export function storeResult(report: Report, schema: JsonSchemaInternal, json: un
     byJson = new Map();
     memo.set(schema, byJson);
   }
-  const stackDependent = run.stackReads !== start.stackReads;
-  byJson.set(json, {
+  const entry: ResultMemoEntry = {
     depthLeft: start.depthLeft,
     rootMeta: start.rootMeta,
-    stackDependent,
-    dynamicScope: stackDependent ? report.__$dynamicScopeStack.slice() : EMPTY_STACK,
-    recursiveAnchors: stackDependent ? report.__$recursiveAnchorStack.slice() : EMPTY_STACK,
+    anchors: resolvedAnchors(report, start),
     valid,
-  });
+  };
+  const stored = byJson.get(json);
+  if (stored === undefined) {
+    byJson.set(json, entry);
+  } else if (Array.isArray(stored)) {
+    let same = stored.length - 1;
+    while (same >= 0 && !sameConditions(stored[same], entry)) {
+      same--;
+    }
+    if (same >= 0) {
+      stored.splice(same, 1);
+    } else if (stored.length === MAX_ENTRIES) {
+      stored.shift();
+    }
+    stored.push(entry);
+  } else {
+    byJson.set(json, sameConditions(stored, entry) ? entry : [stored, entry]);
+  }
 }
