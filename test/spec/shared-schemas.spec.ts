@@ -49,17 +49,17 @@ const project = (details: Detail[] | undefined, legacy: boolean): unknown[] =>
     inner: project(inner, legacy),
   }));
 
-const forEachInput = (run: (shape: Shape, version: number, kind: Kind, inCycle: boolean) => void) => {
-  for (const shape of SHAPES) {
-    for (let version = shape.from; version < VERSIONS.length; version++) {
-      for (const kind of Object.keys(DATA) as Kind[]) {
-        for (const inCycle of [false, true]) {
-          run(shape, version, kind, inCycle);
-        }
+const forEachInput = (shape: Shape, run: (version: number, kind: Kind, inCycle: boolean) => void) => {
+  for (let version = shape.from; version < VERSIONS.length; version++) {
+    for (const kind of Object.keys(DATA) as Kind[]) {
+      for (const inCycle of [false, true]) {
+        run(version, kind, inCycle);
       }
     }
   }
 };
+
+const NAMED_SHAPES = SHAPES.map((shape) => [shape.name, shape] as const);
 
 /** Counts the reads of the properties and items of `value`. */
 const countingReads = <T extends object>(value: T) => {
@@ -86,9 +86,9 @@ const SLOW = 60_000;
 const MAX_ERRORS = 5;
 
 describe('definitions shared by many paths', () => {
-  it('reuses the result of the leaf', { timeout: SLOW }, () => {
+  it.each(NAMED_SHAPES)('reuses the result of the leaf, %s', { timeout: SLOW }, (_name, shape) => {
     const outside: string[] = [];
-    forEachInput((shape, version, kind, inCycle) => {
+    forEachInput(shape, (version, kind, inCycle) => {
       const schema = viaReferences(shape, version, LEVELS, kind, inCycle);
       const data = nestData(shape, LEVELS, DATA[kind]);
       for (const valid of [true, false]) {
@@ -107,31 +107,33 @@ describe('definitions shared by many paths', () => {
   });
 
   // four levels stay below the path count that turns reuse on, seven are above it
-  it.each([4, 7])(
-    'gives the answers of the schema written out without references, %i levels',
-    { timeout: SLOW },
-    (levels) => {
-      forEachInput((shape, version, kind, inCycle) => {
-        const schema = viaReferences(shape, version, levels, kind, inCycle);
-        const inlined = writtenOut(shape, version, levels, kind);
-        const data = nestData(shape, levels, DATA[kind]);
-        for (const valid of [true, false]) {
-          const expected = counting(VERSIONS[version], valid).validator.validate(data, inlined);
-          const { validator } = counting(VERSIONS[version], valid);
-          for (const run of ['first', 'cached']) {
-            const actual = validator.validate(data, schema);
-            const label = `${shape.name} ${VERSIONS[version]} ${kind} ${inCycle} ${valid} ${run}`;
-            const legacy = version < 2;
-            expect({ label, valid: actual.valid, details: project(actual.err?.details, legacy) }).toEqual({
-              label,
-              valid: expected.valid,
-              details: project(expected.err?.details, legacy),
-            });
+  describe.each([4, 7])('with %i levels', (levels) => {
+    it.each(NAMED_SHAPES)(
+      'gives the answers of the schema written out without references, %s',
+      { timeout: SLOW },
+      (_name, shape) => {
+        forEachInput(shape, (version, kind, inCycle) => {
+          const schema = viaReferences(shape, version, levels, kind, inCycle);
+          const inlined = writtenOut(shape, version, levels, kind);
+          const data = nestData(shape, levels, DATA[kind]);
+          for (const valid of [true, false]) {
+            const expected = counting(VERSIONS[version], valid).validator.validate(data, inlined);
+            const { validator } = counting(VERSIONS[version], valid);
+            for (const run of ['first', 'cached']) {
+              const actual = validator.validate(data, schema);
+              const label = `${shape.name} ${VERSIONS[version]} ${kind} ${inCycle} ${valid} ${run}`;
+              const legacy = version < 2;
+              expect({ label, valid: actual.valid, details: project(actual.err?.details, legacy) }).toEqual({
+                label,
+                valid: expected.valid,
+                details: project(expected.err?.details, legacy),
+              });
+            }
           }
-        }
-      });
-    }
-  );
+        });
+      }
+    );
+  });
 });
 
 // `first` fails before `second` is checked
