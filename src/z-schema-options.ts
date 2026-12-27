@@ -44,8 +44,13 @@ export interface ZSchemaOptions {
   ignoreUnknownFormats?: boolean;
   formatAssertions?: boolean | null;
   /**
-   * Called for every schema node that is validated. A custom validator reports through `report.addError` /
-   * `report.addCustomError`; errors written to `report.errors` directly are not counted towards `maxErrors`.
+   * Called for the schema nodes that are applied to a value. Where many paths of a schema lead to one subschema, it
+   * runs once per subschema and data location, not once per path; it can run again when the earlier result cannot be
+   * reused. If it changes a value, an earlier result for that value stands. Changing the schema from the function is
+   * not supported for such subschemas. A custom validator reports through `report.addError` /
+   * `report.addCustomError`; errors written to `report.errors` directly are not counted towards `maxErrors`. Once the
+   * error-detail budget is used up, `report.errors` of a branch can hold placeholder entries
+   * (`JSON_OBJECT_VALIDATION_FAILED`). With async formats it runs after they have settled.
    * It may change the value it is given (through the object or array that holds it). It is only guaranteed to
    * have run when the validation finished without errors: when a validation ends with errors, it may or may
    * not have run for a given value.
