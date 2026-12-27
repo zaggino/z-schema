@@ -1,5 +1,12 @@
 # Changelog
 
+## [12.9.3](https://github.com/zaggino/z-schema/compare/v12.9.2...v12.9.3) (2026-12-27)
+
+
+### Performance Improvements
+
+* reuse validation results of shared definitions in every draft ([#605](https://github.com/zaggino/z-schema/issues/605)) ([4325ac2](https://github.com/zaggino/z-schema/commit/4325ac2f2bb614a19859558f14649cf48483413b))
+
 ## [12.9.2](https://github.com/zaggino/z-schema/compare/v12.9.1...v12.9.2) (2026-12-26)
 
 
