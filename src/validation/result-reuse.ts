@@ -4,6 +4,7 @@ import type { ZSchemaBase } from '../z-schema-base.js';
 import type { ResolvedAnchors } from './ref.js';
 
 import { anchorsHold, replayAnchorReads, reportScope, resolvedAnchorsSince, sameAnchors } from './ref.js';
+import { queueUndecided } from './settle-formats.js';
 import { stopsAtError } from './shared.js';
 
 /** The result of validating one data value against one repeated subschema, with the state the result depends on. */
@@ -16,7 +17,8 @@ interface ResultMemoEntry {
    * none: the result holds under any stacks.
    */
   readonly anchors: ResolvedAnchors | undefined;
-  readonly valid: boolean;
+  /** `'unsettled'`: a run of a trial pass that waits for an async format. */
+  readonly outcome: 'valid' | 'invalid' | 'unsettled';
 }
 
 /** How often a node may run again for one value before the repeats count towards `maxRepeatedChecks`. */
@@ -40,13 +42,16 @@ type MemosByKind = Partial<Record<RunKind, ResultMemo>> & {
 };
 
 /**
- * The stored results of one validation by data location, a memo for each kind of run. The location matters with a
- * `customValidator` only, because the hook can read the path: the same value at two places is two calls. Without one,
- * everything is under `''`.
+ * The stored results of one validation: a tree with one node for each data location, and a memo for each kind of run on
+ * the node. The location matters with a `customValidator` only, because the hook can read the path: the same value at two
+ * places is two calls. Without one, everything is on the root node.
  *
  * @internal
  */
-export type StoredResults = Map<string, MemosByKind>;
+export type StoredResults = MemosByKind & {
+  /** The nodes of the locations one path segment further down. */
+  below?: Map<string | number, StoredResults>;
+};
 
 /**
  * What a report held before a repeated node ran, to tell afterwards whether the run can be stored.
@@ -99,7 +104,7 @@ function isUsable(
   rootScope: JsonSchemaInternal | undefined
 ): boolean {
   if (
-    (!entry.valid && report.detailMode !== 'validity') ||
+    (entry.outcome === 'invalid' && report.detailMode !== 'validity') ||
     (entry.depthLeft !== report.dataDepthLeft && typeof json === 'object' && json !== null) ||
     entry.rootMeta !== rootMeta
   ) {
@@ -163,6 +168,22 @@ function countRepeat(report: Report, schema: JsonSchemaInternal, json: unknown, 
   report.countRepeatedCheck();
 }
 
+/** The node of the data location of `report`, created when it is new. */
+function locationOf(results: StoredResults, report: Report): StoredResults {
+  const path = report.getFullDataPath();
+  let node = results;
+  for (let i = 0; i < path.length; i++) {
+    node.below ??= new Map();
+    let next = node.below.get(path[i]);
+    if (next === undefined) {
+      next = {};
+      node.below.set(path[i], next);
+    }
+    node = next;
+  }
+  return node;
+}
+
 /**
  * Applies an earlier result of `schema` for `json` to `report` and returns `undefined`. Without a usable one, returns
  * the state of `report` before the run that follows, for `finishRun`.
@@ -184,13 +205,8 @@ export function reuseOrStart(
   // as `validate` will see it: a node without its own meta-schema falls back to that of the root
   const rootMeta = (report.rootSchema ?? entered).__$schemaResolved;
   const rootScope = reportScope(entered, report.rootSchema === undefined);
-  const location = typeof ctx.options.customValidator === 'function' ? JSON.stringify(report.getFullDataPath()) : '';
-  run.results ??= new Map();
-  let memos = run.results.get(location);
-  if (memos === undefined) {
-    memos = {};
-    run.results.set(location, memos);
-  }
+  run.results ??= {};
+  const memos = typeof ctx.options.customValidator === 'function' ? locationOf(run.results, report) : run.results;
   const stored = memos[kind]?.get(schema)?.get(json);
   const entry = stored === undefined ? undefined : findUsable(stored, report, json, rootMeta, rootScope);
   if (entry !== undefined) {
@@ -198,8 +214,10 @@ export function reuseOrStart(
       // an enclosing run that gets stored depends on these names too
       replayAnchorReads(report, entry.anchors);
     }
-    if (!entry.valid) {
+    if (entry.outcome === 'invalid') {
       report.addValidityFailure();
+    } else if (entry.outcome === 'unsettled') {
+      queueUndecided(report);
     }
     return undefined;
   }
@@ -230,19 +248,25 @@ function sameConditions(a: ResultMemoEntry, b: ResultMemoEntry): boolean {
 }
 
 /**
- * Stores the result of a run that began at `start`, unless the run queued async tasks. A run without new errors is
- * stored as valid, but not when the report was truncated during it, because that can hide errors. A run with new errors
- * is stored as invalid, truncated or not, and only in a validity-only report: any other report needs the details
- * rebuilt. An earlier entry with the same conditions is replaced, as after a nested run of the same node. Past
- * `MAX_ENTRIES` sets of conditions, the oldest entry is dropped.
+ * Stores the result of a run that began at `start`. A run that queued async tasks is stored in a trial pass only, as
+ * unsettled, whatever errors it had. Of the other runs, one without new errors is stored as valid, but not when the
+ * report was truncated during it, because that can hide errors. One with new errors is stored as invalid, truncated or
+ * not, and only in a validity-only report: any other report needs the details rebuilt. An earlier entry with the same
+ * conditions is replaced, as after a nested run of the same node. Past `MAX_ENTRIES` sets of conditions, the oldest
+ * entry is dropped.
  */
 function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
+  let outcome: ResultMemoEntry['outcome'];
   if (report.asyncTasks.length !== start.asyncTasks || deferredTaskCount(report) !== start.deferredTasks) {
-    return;
-  }
-  const valid = report.errors.length === start.errors && report.truncations === start.truncations;
-  const storable = valid || (report.detailMode === 'validity' && report.errors.length > start.errors);
-  if (!storable) {
+    if (report.run.pass !== 'trial') {
+      return;
+    }
+    outcome = 'unsettled';
+  } else if (report.errors.length === start.errors && report.truncations === start.truncations) {
+    outcome = 'valid';
+  } else if (report.detailMode === 'validity' && report.errors.length > start.errors) {
+    outcome = 'invalid';
+  } else {
     return;
   }
   const { memos } = start;
@@ -260,7 +284,7 @@ function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, 
     depthLeft: start.depthLeft,
     rootMeta: start.rootMeta,
     anchors: resolvedAnchorsSince(report, start.anchorReadCount, start.rootScope),
-    valid,
+    outcome,
   };
   const stored = byJson.get(json);
   if (stored === undefined) {

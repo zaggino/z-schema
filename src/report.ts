@@ -37,12 +37,12 @@ export interface ValidationLimits {
 }
 
 /**
- * The kind of a data validation. `'final'` produces the result. The other two settle async formats before it, without
- * the `customValidator`: a `'trial'` stops where the final one would, a `'search'` visits all it can to find formats.
+ * The kind of a data validation. `'final'` produces the result. A `'trial'` settles async formats, without the
+ * `customValidator`: what depends on a format that has not answered stays undecided.
  *
  * @internal
  */
-export type ValidationPass = 'final' | 'trial' | 'search';
+export type ValidationPass = 'final' | 'trial';
 
 /**
  * State of one data validation, shared by its root report and every sub-report.
@@ -414,6 +414,8 @@ export class Report {
    * repeated subschemas.
    */
   private baseDataPath: Array<number | string> | undefined = undefined;
+  /** The `childKey` given to `createSubReport`. */
+  private childKey: number | string | undefined = undefined;
   options: ZSchemaOptions;
   validateOptions: ValidateOptions = {};
   /**
@@ -466,16 +468,11 @@ export class Report {
 
   /**
    * Ends the validation: the data is nested deeper than `maxDataDepth`. Throws a `ValidateError` with one detail,
-   * whose param is the limit in force and whose paths include the segments of every enclosing report. A search pass
-   * only records a failure, and the caller must not enter the data.
+   * whose param is the limit in force and whose paths include the segments of every enclosing report.
    *
    * @internal
    */
   exceedDataDepth(): void {
-    if (this.run.pass === 'search') {
-      this.addValidityFailure();
-      return;
-    }
     this.throwLimitExceeded('MAX_DATA_DEPTH_EXCEEDED', resolveMaxDataDepth(this.options.maxDataDepth));
   }
 
@@ -495,7 +492,14 @@ export class Report {
   private throwLimitExceeded(code: ErrorCode, limit: number): never {
     let path = this.path.slice();
     let schemaPath = this.schemaPath.slice();
+    // the data depth details leave out the child that a sub-report was created for
+    const withChildKeys = code === 'MAX_REPEATED_CHECKS_EXCEEDED';
+    let { childKey } = this;
     for (let parent = this.parentReport; parent !== undefined; parent = parent.parentReport) {
+      if (withChildKeys && childKey !== undefined) {
+        path.unshift(childKey);
+      }
+      ({ childKey } = parent);
       path = parent.path.concat(path);
       schemaPath = parent.schemaPath.concat(schemaPath);
     }
@@ -533,6 +537,7 @@ export class Report {
    */
   static createSubReport(parent: Report, childKey?: number | string): Report {
     const report = new Report(parent);
+    report.childKey = childKey;
     if (typeof parent.options.customValidator !== 'function') {
       report.detailMode = parent.detailMode === 'validity' || parent.budgetUsed() ? 'validity' : 'deferred';
       return report;

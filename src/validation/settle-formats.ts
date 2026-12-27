@@ -1,3 +1,4 @@
+import type { AsyncTask } from '../async-tasks.js';
 import type { FormatValidatorFn } from '../format-validators.js';
 import type { JsonSchemaInternal } from '../json-schema-versions.js';
 import type { ValidationLimits, ValidationPass, ValidationRun } from '../report.js';
@@ -7,6 +8,23 @@ import { Report } from '../report.js';
 
 /** Starts or joins one call of an async format and passes on its result. */
 export type FormatTask = (done: (result: unknown) => void) => void;
+
+/** The most trials of one validation. A schema needs about one for each level of nested async conditions. */
+const MAX_ROUNDS = 1000;
+
+/**
+ * Stands for a format that a trial has no answer for. It never runs: the report of a trial is not drained, and the real
+ * report gets it only when it finishes without running its tasks.
+ */
+const neverRuns = (): void => {
+  // the task only has to be in the queue
+};
+const UNDECIDED: AsyncTask = [neverRuns, [], neverRuns];
+
+/** Makes what depends on `report` wait, as for an async format that has not answered. */
+export function queueUndecided(report: Report): void {
+  report.asyncTasks.push(UNDECIDED);
+}
 
 /**
  * What is known about a format and a value: passed or not, what the format threw, that a pass waits for it, or a task
@@ -152,11 +170,6 @@ export function knownOutcome(run: ValidationRun, format: FormatValidatorFn, json
   return outcome;
 }
 
-/** Whether the current pass has met an unsettled format, so that another pass will replace it. */
-export function willBeDropped(run: ValidationRun): boolean {
-  return run.formats !== undefined && run.formats.pending.length > 0;
-}
-
 /** A task that runs `task` when first run and shares the result with every later run. */
 function onceTask(task: FormatTask): FormatTask {
   let settled: Promise<boolean> | undefined;
@@ -256,7 +269,7 @@ function validateWith(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIntern
   }
 }
 
-/** Gives `report` the run of one pass. A search only decides validity and has no error limits. */
+/** Gives `report` the run of one pass. */
 function startPass(
   report: Report,
   pass: ValidationPass,
@@ -264,12 +277,7 @@ function startPass(
   repeatedChecks: number,
   limits: ValidationLimits
 ): void {
-  if (pass === 'search') {
-    report.startDataValidation({ ...limits, maxErrors: Infinity }, true, true);
-    report.detailMode = 'validity';
-  } else {
-    report.startDataValidation(limits, true, true);
-  }
+  report.startDataValidation(limits, true, true);
   report.run.pass = pass;
   report.run.formats = formats;
   report.run.repeatedChecks = repeatedChecks;
@@ -277,10 +285,10 @@ function startPass(
 
 /**
  * Validates data against a schema with repeated subschemas that names a custom format. Queued as tasks, async formats
- * would leave no result to reuse, so they are settled first, in rounds. A round starts with a trial pass, where an
- * unsettled format counts as passing. When it met one, it is dropped and another round runs once all pending formats
- * have settled. A trial that may have stopped early on such a guess is followed by a search, so that one round finds
- * all formats that can be reached. A `customValidator` runs in the final pass only.
+ * would leave no result to reuse, so they are settled first, in rounds. A round is a trial pass, where an unsettled
+ * format leaves everything that depends on it undecided, so the errors and throws of a trial hold whatever the formats
+ * answer. The next round runs once all pending formats have settled. Without a `customValidator`, the last trial is the
+ * result. With one, a final pass calls it.
  */
 export function validateSettlingFormats(
   ctx: ZSchemaBase,
@@ -297,62 +305,85 @@ export function validateSettlingFormats(
     clock: 0,
   };
   let repeatedChecks = 0;
-  let waited = false;
 
-  const guess = (kind: 'trial' | 'search') => {
-    // a report of its own, so nothing of a dropped pass stays behind
-    const pass = new Report(report.options, report.validateOptions);
-    pass.rootSchema = report.rootSchema;
-    pass.json = report.json;
-    startPass(pass, kind, formats, repeatedChecks, limits);
+  const runTrial = () => {
+    // a report of its own, so nothing of a dropped trial stays behind
+    const trial = new Report(report.options, report.validateOptions);
+    trial.rootSchema = report.rootSchema;
+    trial.json = report.json;
+    startPass(trial, 'trial', formats, repeatedChecks, limits);
     let failure: { readonly error: unknown } | undefined;
     try {
-      validateWith(ctx, pass, schema, json);
+      validateWith(ctx, trial, schema, json);
     } catch (error) {
       failure = { error };
     }
-    ({ repeatedChecks } = pass.run);
-    pass.endRun();
+    ({ repeatedChecks } = trial.run);
+    trial.endRun();
     if (failure !== undefined && repeatedChecks > limits.maxRepeatedChecks) {
       // the limit holds for all passes together
       throw failure.error;
     }
-    return { pass, failure };
+    return { trial, failure };
   };
 
-  const runRound = (): void => {
-    const { pass, failure } = guess('trial');
-    if (formats.pending.length > 0) {
-      // what the trial found or threw rests on guesses
-      if (failure !== undefined || ctx.options.breakOnFirstError || pass.run.built >= pass.run.limit) {
-        guess('search');
-      }
-      const { pending } = formats;
-      formats.pending = [];
-      waited = true;
-      report.addAsyncTaskWithPath(
-        (done: (result: unknown) => void) => {
-          settleAll(pending, done);
-        },
-        [],
-        runRound
-      );
-      return;
-    }
-    if (hasHook) {
-      // the trial ran without the hook, so its result, a failure included, does not count
-      startPass(report, 'final', formats, waited ? repeatedChecks : 0, limits);
-      validateWith(ctx, report, schema, json);
-      return;
-    }
-    if (failure !== undefined) {
-      throw failure.error;
-    }
+  const adopt = (trial: Report): void => {
     // tasks of the schema phase may have added errors, which stay in front
-    report.errors = report.errors.concat(pass.errors);
-    report.errorCount += pass.errorCount;
-    report.truncations += pass.truncations;
-    report.commonErrorMessage = pass.commonErrorMessage;
+    report.errors = report.errors.concat(trial.errors);
+    report.errorCount += trial.errorCount;
+    report.truncations += trial.truncations;
+    report.commonErrorMessage = trial.commonErrorMessage;
   };
-  runRound();
+
+  const runFinal = (round: number): void => {
+    // the count of a validation that has not waited starts over, as the trial and this pass repeat the same checks
+    startPass(report, 'final', formats, round > 1 ? repeatedChecks : 0, limits);
+    validateWith(ctx, report, schema, json);
+  };
+
+  const runRound = (round: number): void => {
+    const { trial, failure } = runTrial();
+    if (!hasHook) {
+      if (failure !== undefined) {
+        throw failure.error;
+      }
+      if (ctx.options.breakOnFirstError && trial.errors.length > 0) {
+        adopt(trial);
+        // Without a callback, the call still has to fail for its async formats. In a later round the tasks are being
+        // drained, and this one would never answer.
+        if (round === 1 && formats.pending.length > 0) {
+          queueUndecided(report);
+        }
+        return;
+      }
+    }
+    const { pending } = formats;
+    if (pending.length > 0) {
+      formats.pending = [];
+      if (round < MAX_ROUNDS) {
+        report.addAsyncTaskWithPath(
+          (done: (result: unknown) => void) => {
+            settleAll(pending, done);
+          },
+          [],
+          () => {
+            runRound(round + 1);
+          }
+        );
+        return;
+      }
+      // past the bound, as with data that gives a new value on every read, the final pass queues what is pending
+      for (let i = 0; i < pending.length; i++) {
+        const { byValue, json: value, since, task } = pending[i];
+        byValue.set(value, { kind: 'shared', task: onceTask(task), since });
+      }
+      runFinal(round);
+    } else if (hasHook) {
+      // the trial ran without the hook, so its result, a failure included, does not count
+      runFinal(round);
+    } else {
+      adopt(trial);
+    }
+  };
+  runRound(1);
 }

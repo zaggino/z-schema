@@ -11,7 +11,7 @@ import { compileSchemaRegex } from '../utils/schema-regex.js';
 import { unicodeLength } from '../utils/unicode.js';
 import { whatIs } from '../utils/what-is.js';
 import { ALWAYS_FALSE, disableFastValidator, expectNumber, unsupported } from './fast-shared.js';
-import { knownOutcome, recordTask } from './settle-formats.js';
+import { knownOutcome, queueUndecided, recordTask } from './settle-formats.js';
 import {
   assertsContent,
   isFormatAssertionVocabEnabled,
@@ -137,11 +137,6 @@ const settleFormatResult = (result: unknown, then: ThenMethod): Promise<unknown>
 type CallbackFormat = (value: unknown, callback: (result: unknown) => void) => void;
 
 function addFormatError(report: Report, schema: JsonSchemaInternal, json: unknown): void {
-  if (report.run.pass === 'search') {
-    // nothing reads the details of a search, and formatting the value can throw
-    report.addValidityFailure();
-    return;
-  }
   report.addError('INVALID_FORMAT', [schema.format!, JSON.stringify(json)], undefined, schema, 'format');
 }
 
@@ -227,15 +222,25 @@ export function formatValidator(ctx: ZSchemaBase, report: Report, schema: JsonSc
   }
   const known = knownOutcome(report.run, formatValidatorFn, json);
   if (known !== undefined) {
-    // an unsettled result counts as passing: the pass that asks for it is run again
-    if (known.kind === 'settled') {
-      if (!known.valid) {
-        addFormatError(report, schema, json);
+    switch (known.kind) {
+      case 'settled': {
+        if (!known.valid) {
+          addFormatError(report, schema, json);
+        }
+        break;
       }
-    } else if (known.kind === 'shared') {
-      queueFormatTask(report, schema, json, known.task);
-    } else if (known.kind === 'thrown' && report.run.pass !== 'search') {
-      throw known.error;
+      case 'thrown': {
+        throw known.error;
+      }
+      case 'waiting': {
+        queueUndecided(report);
+        break;
+      }
+      case 'shared': {
+        queueFormatTask(report, schema, json, known.task);
+        break;
+      }
+      // no default
     }
     return;
   }
@@ -247,17 +252,8 @@ export function formatValidator(ctx: ZSchemaBase, report: Report, schema: JsonSc
       format(json, done);
     };
   } else {
-    let result: unknown;
-    let then: ThenMethod | undefined;
-    try {
-      result = formatValidatorFn.call(ctx, json);
-      then = thenMethodOf(result);
-    } catch (error) {
-      if (report.run.pass === 'search') {
-        return;
-      }
-      throw error;
-    }
+    const result: unknown = formatValidatorFn.call(ctx, json);
+    const then = thenMethodOf(result);
     if (then === undefined) {
       // sync
       if (!result) {
@@ -274,7 +270,9 @@ export function formatValidator(ctx: ZSchemaBase, report: Report, schema: JsonSc
     };
   }
   const own = recordTask(report.run, formatValidatorFn, json, task);
-  if (own !== undefined) {
+  if (own === undefined) {
+    queueUndecided(report);
+  } else {
     queueFormatTask(report, schema, json, own);
   }
 }

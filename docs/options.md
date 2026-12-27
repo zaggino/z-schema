@@ -552,7 +552,7 @@ try {
 
 ## maxRepeatedChecks
 
-How often one `validate()` call may check a subschema again for a value it has already checked it against. It applies to the subschemas that many paths of a schema lead to, and to recursive ones with several branches back to them. A validation reuses their results, and this limit counts the checks for which an earlier result cannot be reused, for example because a `$dynamicRef` leads to another target on every path. Other schemas are not affected.
+How often one `validate()` call may check a subschema again for a value it has already checked it against. It applies to the subschemas that many paths of a schema lead to, and to recursive ones with several branches back to them. A validation reuses their results, and this limit counts the checks for which an earlier result cannot be reused, for example because a `$dynamicRef` leads to another target on every path, or because of an async format that only a `customValidator`'s errors lead to. Other schemas are not affected.
 
 These do not count:
 

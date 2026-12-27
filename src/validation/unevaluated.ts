@@ -18,7 +18,6 @@ import {
   resolveDynamicRef,
   resolveRecursiveRef,
 } from './ref.js';
-import { willBeDropped } from './settle-formats.js';
 import { deferOrRunSync } from './shared.js';
 
 // ---------------------------------------------------------------------------
@@ -570,10 +569,6 @@ export function unevaluatedItemsValidator(ctx: ZSchemaBase, report: Report, sche
       ctx._jsonValidate(subReport, unevalSchema, json[i]);
       if (subReport.errors.length > 0) {
         report.addError('ARRAY_UNEVALUATED_ITEMS', undefined, undefined, schema, 'unevaluatedItems');
-        if (willBeDropped(report.run)) {
-          // look for formats in the other items too
-          continue;
-        }
         pendingReports = undefined;
         break;
       }

@@ -261,3 +261,25 @@ describe('definitions shared by many paths that are harder to reuse', { timeout:
     expect(differing).toEqual([]);
   });
 });
+
+describe('a customValidator on shared definitions', () => {
+  it('validates below a property with a very long name', () => {
+    const $defs: Record<string, object> = { d0: { type: 'object' } };
+    for (let i = 1; i <= 8; i++) {
+      $defs[`d${i}`] = { allOf: [{ $ref: `#/$defs/d${i - 1}` }, { $ref: `#/$defs/d${i - 1}` }] };
+    }
+    let calls = 0;
+    const validator = ZSchema.create({
+      safe: true,
+      customValidator: () => {
+        calls++;
+      },
+    });
+    // escaped in JSON, the name is longer than a string can be
+    const name = '\u0001'.repeat(90_000_000);
+    const schema = { $defs, additionalProperties: { additionalProperties: { $ref: '#/$defs/d8' } } };
+
+    expect(validator.validate({ [name]: { p: {} } }, schema).valid).toBe(true);
+    expect(calls).toBeGreaterThan(0);
+  });
+});

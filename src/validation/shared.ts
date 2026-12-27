@@ -315,9 +315,9 @@ export function runAfterPending(ctx: ZSchemaBase, report: Report, tasksBefore: n
 }
 
 /**
- * Whether `breakOnFirstError` stops at the errors `report` has. A search for async formats does not stop. The tests are
- * ordered so that a validation without errors pays for the first one only.
+ * Whether `breakOnFirstError` stops at the errors `report` has. The tests are ordered so that a validation without errors
+ * pays for the first one only.
  */
 export function stopsAtError(ctx: ZSchemaBase, report: Report): boolean {
-  return report.errors.length > 0 && !!ctx.options.breakOnFirstError && report.run.pass !== 'search';
+  return report.errors.length > 0 && !!ctx.options.breakOnFirstError;
 }

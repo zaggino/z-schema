@@ -182,7 +182,7 @@ A subschema is shared when many paths of a schema lead to it, or when it is recu
 - A format function is called once per value. If a [`customValidator`](options.md#customvalidator) changes an object or array, the function is called again for it.
 - The validation awaits all results before it reports any.
 - Format errors appear in schema order.
-- With `breakOnFirstError`, the validation can wait for a format that was started before the first error.
+- With `breakOnFirstError`, formats behind the first error are not called, and the validation does not wait for the others. With a `customValidator`, it waits for those started before the error.
 - A timeout reports only `ASYNC_TIMEOUT`.
 
 With a `customValidator` and custom formats on such a schema, the synchronous custom formats are called in one more pass. The earlier passes give a format function the data before the `customValidator` has changed it, and ignore what the function throws.

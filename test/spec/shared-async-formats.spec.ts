@@ -321,7 +321,7 @@ describe('async formats in shared definitions', () => {
   it.each([
     ['a format', { format: 'throws' }],
     ['data past maxDataDepth', { $ref: '#/$defs/deep' }],
-  ])('finds all formats at once behind a guess that leads to what %s throws', async (_name, then) => {
+  ])('finds all formats at once behind a condition that leads to what %s throws', async (_name, then) => {
     const validator = ZSchema.create({ async: true, safe: true, maxDataDepth: 10 });
     const count = timedFormats(validator, { no: false });
     validator.registerFormat('throws', () => {
@@ -339,7 +339,7 @@ describe('async formats in shared definitions', () => {
     expect(count).toEqual({ calls: 127, late: 0 });
   });
 
-  it('finds all formats of the unevaluated items behind a guessed error at once', async () => {
+  it('finds all formats of the unevaluated items behind an undecided one at once', async () => {
     const validator = ZSchema.create({ async: true, safe: true });
     const count = timedFormats(validator, { no: false });
     let next = 0;
@@ -424,6 +424,138 @@ describe('async formats in shared definitions', () => {
       expect(calls).toEqual([' x ', 'x']);
     }
   );
+
+  // `b` is a number: the second member of `guarded` rejects it, so the third one is never reached with it
+  const guarded: object = {
+    allOf: [{ properties: { a: top } }, { properties: { b: { type: 'string' } } }, { properties: { b: top } }],
+  };
+
+  it.each([
+    ['alone', guarded, ['INVALID_TYPE']],
+    ['as one of two alternatives', { anyOf: [guarded, { required: ['a'] }] }, []],
+  ])('does not call a format on a value behind the first error, %s', async (_name, schema, expected) => {
+    const { calls, validator } = setup({ breakOnFirstError: true, asyncTimeout: 100 }, (value) =>
+      typeof value === 'number' ? new Promise(() => {}) : Promise.resolve(true)
+    );
+
+    const result = await validator.validate({ a: 'a', b: 5 }, { $defs, ...schema });
+    expect(codes(result)).toEqual(expected);
+    expect(calls).not.toContain(5);
+  });
+
+  it.each([
+    ['x', { not: top }],
+    ['', { if: top, else: { format: 'never' } }],
+  ])('does not stop at an error that an unanswered format can change, %j in %j', async (value, schema) => {
+    const { validator } = setup({ breakOnFirstError: true });
+    validator.registerFormat('never', () => Promise.resolve(false));
+
+    const { valid: passed } = await validator.validate(value, { $defs, ...schema });
+    expect(passed).toBe(true);
+  });
+
+  const beforeError = { $defs, allOf: [{ properties: { a: top } }, { type: 'array' }] };
+
+  it('does not wait for a format in front of the first error', async () => {
+    const { validator } = setup({ breakOnFirstError: true, asyncTimeout: 100 }, () => new Promise(() => {}));
+
+    const result = await validator.validate({ a: 'a' }, beforeError);
+    expect(codes(result)).toEqual(['INVALID_TYPE']);
+  });
+
+  it('requires a callback when an async format is in front of the first error', () => {
+    const validator = ZSchema.create({ breakOnFirstError: true });
+    validator.registerFormat('later', () => Promise.resolve(true));
+
+    expect(() => validator.validate({ a: 'a' }, beforeError)).toThrow('cannot be done in sync mode');
+  });
+
+  it.each(['promise', 'callback'])(
+    'ends when every read of the data gives a new value to a %s format',
+    async (kind) => {
+      let calls = 0;
+      const callback = (_value: unknown, done: (valid: boolean) => void) => {
+        calls++;
+        done(true);
+      };
+      const promised = () => {
+        calls++;
+        return Promise.resolve(true);
+      };
+      const validator = ZSchema.create({ async: true, safe: true, asyncTimeout: 60_000 });
+      validator.registerFormat('later', (kind === 'promise' ? promised : callback) as never);
+      // a test timeout cannot stop a validation that never waits, so the values stop changing at some point
+      const limit = 10_000;
+      const last = ['x'];
+      const data = {
+        get a() {
+          return calls < limit ? ['x'] : last;
+        },
+      };
+
+      const { valid: passed } = await validator.validate(data, { $defs, properties: { a: top } });
+      expect(passed).toBe(true);
+      expect(calls).toBeLessThan(limit);
+    }
+  );
+
+  it('reuses the result of a definition that waits for a format', async () => {
+    const levels = 16;
+    const validator = ZSchema.create({ async: true, safe: true });
+    validator.registerFormat('isA', () => Promise.resolve(true));
+    validator.registerFormat('isB', () => Promise.resolve(false));
+    let reads = 0;
+    const data = {
+      get a() {
+        reads++;
+        return 'x';
+      },
+    };
+    const many = manyPaths({ properties: { a: { oneOf: [{ format: 'isA' }, { format: 'isB' }] } } }, levels);
+
+    const { valid: passed } = await validator.validate(data, { $defs: many.$defs, ...many.top });
+    expect(passed).toBe(true);
+    expect(reads).toBeLessThan(10 * levels);
+  });
+
+  it('asks a format again about an object that an async task of a customValidator changed', async () => {
+    const data = { o: { v: 'good' } };
+    const { validator } = setup(
+      {
+        customValidator: (report, schema) => {
+          const { title } = schema as { title?: string };
+          if (title === 'wait') {
+            report.addAsyncTaskWithPath(
+              (done: (result: unknown) => void) => {
+                done(null);
+              },
+              [],
+              () => {}
+            );
+          }
+          if (title === 'change') {
+            report.addAsyncTaskWithPath(
+              (done: (result: unknown) => void) => {
+                data.o.v = 'bad';
+                done(null);
+              },
+              [],
+              () => {}
+            );
+          }
+        },
+      },
+      (value) => Promise.resolve((value as { v: string }).v !== 'bad')
+    );
+    // `then` is decided after the change, and the check before the change is that of `allOf`
+    const o = { allOf: [{ title: 'change' }], format: 'later' };
+    // oxlint-disable-next-line unicorn/no-thenable -- a JSON Schema keyword
+    const condition = { if: { title: 'wait' }, then: { properties: { o: { format: 'later' } } } };
+    const schema = { $defs, properties: { unused: top }, allOf: [condition, { properties: { o } }] };
+
+    const { valid: passed } = await validator.validate(data, schema);
+    expect(passed).toBe(false);
+  });
 
   it('calls a globally registered format once for a value that many paths reach', async () => {
     const calls: unknown[] = [];

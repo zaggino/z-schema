@@ -107,6 +107,18 @@ const readsWith = (extra: ZSchemaOptions, node: object = {}) => {
   return reads;
 };
 
+/** `smallestLimit` in async mode. */
+const smallestAsyncLimit = async (node: object, options: ZSchemaOptions) => {
+  for (let limit = 0; limit < 1000; limit++) {
+    const extra = { ...COUNTED, ...options, maxRepeatedChecks: limit, customValidator: () => {} };
+    // oxlint-disable-next-line no-await-in-loop -- a limit is tried only after the one below it was reached
+    if (!codes(await asyncError(extra, DATA, manyWays(node)))?.includes(CODE)) {
+      return limit;
+    }
+  }
+  throw new Error('no limit is high enough');
+};
+
 describe('maxRepeatedChecks', () => {
   it('is not affected by a registered format that the schema does not name', () => {
     const options = { customFormats: { unused: () => true } };
@@ -285,6 +297,26 @@ describe('maxRepeatedChecks', () => {
 
     expect(await asyncError(options, 'x', schema)).toBeUndefined();
     expect(codes(await asyncError(options, 'x', { ...schema, allOf: [chain] }))).toEqual([CODE]);
+  });
+
+  it('adds the repeats counted before a wait to those of the customValidator pass', async () => {
+    const node = { required: ['b'], format: 'mine' };
+    const sync = smallestLimit(node, { customFormats: { mine: () => true } });
+    const waiting = await smallestAsyncLimit(node, { customFormats: { mine: () => Promise.resolve(true) } });
+
+    // the trial after the wait and the final pass repeat the same checks, the trial before it reuses all results
+    expect(waiting).toBe(2 * sync);
+  });
+
+  it('gives the path of the item of contains in which the limit is passed', () => {
+    const $defs: Record<string, object> = { d0: { required: ['b'] } };
+    for (let i = 1; i <= 8; i++) {
+      $defs[`d${i}`] = { allOf: [{ $ref: `#/$defs/d${i - 1}` }, { $ref: `#/$defs/d${i - 1}` }] };
+    }
+    const validator = ZSchema.create({ ...COUNTED, safe: true, maxRepeatedChecks: 0 });
+
+    const { err } = validator.validate([{ b: 1 }, {}], { $defs, contains: { $ref: '#/$defs/d8' } });
+    expect(err?.details?.[0]).toMatchObject({ code: CODE, path: '#/1' });
   });
 
   it('counts failed repeats whose errors a customValidator added itself', () => {

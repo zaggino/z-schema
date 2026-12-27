@@ -535,6 +535,29 @@ describe.each([
     expect(counting('draft2020-12', true).validator.validate({ foo: 1 }, schema).valid).toBe(valid);
   });
 
+  it('collects a property behind $recursiveRef under the anchors that validated it', () => {
+    const schema = {
+      $id: 'http://e/root',
+      unevaluatedProperties: false,
+      allOf: [at('outer')],
+      properties: { never },
+      $defs: {
+        outer: recursing('outer', 1),
+        // the property `c` passes only the schema of `gen`, not the `maxProperties` of `outer`
+        gen: {
+          $id: 'http://e/gen',
+          $recursiveAnchor: true,
+          anyOf: [{ properties: { c: { $recursiveRef: '#' } } }, true],
+        },
+        p0: {},
+        ...chainToP8(),
+      },
+    };
+
+    const { valid } = counting('draft2019-09', true).validator.validate({ c: { p: 1, q: 2 } }, schema);
+    expect(valid).toBe(false);
+  });
+
   // `gen` has a property `foo` only where its anchor `x` accepts an object, which is under `O`.
   it.each(['O', 'S', 'OS', 'SO', 'OSO', 'SOS'])(
     'collects the evaluated properties of a definition checked under the scopes %s',
