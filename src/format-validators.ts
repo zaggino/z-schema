@@ -499,6 +499,23 @@ export function isFormatSupported(name: string, customFormats?: Record<string, F
   return typeof lookupFormat(name, customFormats, false) === 'function';
 }
 
+/** Whether a custom format is registered globally or in `customFormats`, without building the list of names. */
+export function hasRegisteredFormat(customFormats: FormatValidatorsOptions['customFormats']): boolean {
+  for (const name in customValidators) {
+    if (Object.hasOwn(customValidators, name)) {
+      return true;
+    }
+  }
+  if (customFormats) {
+    for (const name in customFormats) {
+      if (Object.hasOwn(customFormats, name) && customFormats[name] != null) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function getRegisteredFormats() {
   return sortedKeys(customValidators);
 }

@@ -49,7 +49,7 @@ import {
   requiredValidator,
 } from './validation/object.js';
 import { isResolvedLegacyTarget, resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
-import { isRepeatedFor, reuseOrStart, storeResult } from './validation/result-reuse.js';
+import { finishRun, isRepeatedFor, reuseOrStart } from './validation/result-reuse.js';
 import {
   deferUntilAsyncTasksComplete,
   runAfterPending,
@@ -621,7 +621,7 @@ function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIn
     return report.errors.length === 0;
   }
   const result = validate(ctx, report, schema, json, false);
-  storeResult(report, schema, json, start);
+  finishRun(report, schema, json, start);
   return result;
 }
 
@@ -663,7 +663,7 @@ export function validate(
     return false;
   }
 
-  if (reuse && isRepeatedFor(schema, json)) {
+  if (reuse && isRepeatedFor(schema, json) && report.run.reuses) {
     return validateRepeated(ctx, report, schema, json);
   }
 
@@ -679,7 +679,12 @@ export function validate(
   let targetStart: RunStart | undefined;
   if (schema.$ref !== undefined && !isModernDraft(ctx.options.version)) {
     legacyTarget = walkLegacyRef(schema);
-    if (legacyTarget !== schema && isResolvedLegacyTarget(legacyTarget) && isRepeatedFor(legacyTarget, json)) {
+    if (
+      legacyTarget !== schema &&
+      isResolvedLegacyTarget(legacyTarget) &&
+      isRepeatedFor(legacyTarget, json) &&
+      report.run.reuses
+    ) {
       targetStart = reuseOrStart(ctx, report, legacyTarget, json, schema);
       if (targetStart === undefined) {
         return report.errors.length === 0;
@@ -809,7 +814,8 @@ export function validate(
   // so combinator validation results are cached and available for annotation collection
   let deferredUnevaluatedKeys: Array<keyof JsonSchemaAll> | undefined;
   // Captured once; consumed (set to undefined) when chained after a deferred unevaluated* check.
-  let hook = typeof ctx.options.customValidator === 'function' ? ctx.options.customValidator : undefined;
+  const configuredHook = typeof ctx.options.customValidator === 'function' ? ctx.options.customValidator : undefined;
+  let hook = report.run.callHook ? configuredHook : undefined;
   const exactStop = ctx.options.breakOnFirstError && report.errors.length > 0;
   // A value over a size limit of the node skips the content checks and the child validation of the node. Not with a
   // customValidator: it may change the value while the node is validated, so the size comparison made before the
@@ -822,7 +828,7 @@ export function validate(
     plan.sizeLimits !== undefined &&
     validationVocabularyEnabled &&
     !exactStop &&
-    hook === undefined &&
+    configuredHook === undefined &&
     ctx.options.sizeLimitsFirst !== false
   ) {
     if (plan.sizeLimits.object && isObject(json)) {
@@ -926,7 +932,7 @@ export function validate(
   }
 
   if (targetStart !== undefined) {
-    storeResult(report, schema, json, targetStart);
+    finishRun(report, schema, json, targetStart);
   }
 
   // return valid just to be able to break at some code points

@@ -564,7 +564,7 @@ With a [`customValidator`](#customvalidator), a value means a value at its data 
 
 Past the limit the validation ends with a `ValidateError` whose `details` has one entry: code `MAX_REPEATED_CHECKS_EXCEEDED`, `params: [limit]`, and the data and schema paths of the check that passed the limit. Errors found before are not included. With `safe: true` the result is `{ valid: false, err }`; in async mode it is delivered the same way as other errors. `excludeErrors` does not suppress it.
 
-`Infinity` turns the limit off. `0` allows only the free repeats, a negative number means `0`, fractions are rounded down, and non-numbers fall back to the default. The limit applies to data validation only, not to schema compilation or schema validation. A `customValidator` that calls the public `validate()` starts a new count for that call.
+`Infinity` turns the limit off. `0` allows only the free repeats, a negative number means `0`, fractions are rounded down, and non-numbers fall back to the default. The limit applies to data validation only, not to schema compilation or schema validation. A `customValidator` that calls the public `validate()` starts a new count for that call. A validation that waits for async formats checks a schema with shared subschemas in several passes, and the count covers all of them.
 
 Default: `100000`
 

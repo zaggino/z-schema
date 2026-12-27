@@ -43,6 +43,9 @@ const anchorPerLevel = (levels: number): JsonSchema => {
   return { $id: 'http://e/root', $defs: defs, $ref: `#/$defs/a${levels}` };
 };
 
+// above what one pass counts for `anchorPerLevel(8)`, below what five passes count
+const LIMIT = 800;
+
 const codes = (err: ValidateError | undefined) => err?.details?.map((d) => d.code);
 
 const thrown = (run: () => unknown): ValidateError => {
@@ -164,11 +167,41 @@ describe('maxRepeatedChecks', () => {
     expect(codes(ZSchema.create({ ...options, maxErrors: Infinity }).validate(1, schema).err)).toEqual([CODE]);
   });
 
-  it('does not count reused results, so a long array stays below the default', () => {
-    const items = { $ref: '#' };
-    const schema = { type: ['array', 'object'], items, allOf: [{ items }, { items }] };
-    const data = Array.from({ length: 100_000 }, () => ({}));
-    expect(ZSchema.create({ safe: true }).validate(data, schema).valid).toBe(true);
+  it('does not count reused results', () => {
+    const validator = ZSchema.create({ safe: true, maxRepeatedChecks: 0 });
+    expect(validator.validate(DATA, manyWays({}, 40)).valid).toBe(true);
+  });
+
+  it('counts the repeats of all the passes that settle async formats', async () => {
+    const options: ZSchemaOptions = {
+      maxRepeatedChecks: LIMIT,
+      customFormats: Object.fromEntries(
+        // oxlint-disable-next-line require-await -- an async format is what is under test
+        ['f1', 'f2', 'f3', 'f4'].map((name) => [name, async () => false])
+      ),
+    };
+    const schema = anchorPerLevel(8) as object;
+    // each condition is reached only after the one around it has settled
+    let chain: object = {};
+    for (const format of ['f4', 'f3', 'f2', 'f1']) {
+      chain = { if: { format }, else: chain };
+    }
+
+    expect(await asyncError(options, 'x', schema)).toBeUndefined();
+    expect(codes(await asyncError(options, 'x', { ...schema, allOf: [chain] }))).toEqual([CODE]);
+  });
+
+  it('counts failed repeats whose errors a customValidator added itself', () => {
+    const { err } = ZSchema.create({
+      safe: true,
+      maxRepeatedChecks: 1,
+      customValidator: (report, schema, json) => {
+        if ((schema as { title?: string }).title === 'node' && json !== DATA) {
+          report.errors.push({ code: 'OWN', message: 'own', params: [], path: '#/' });
+        }
+      },
+    }).validate(DATA, manyWays({ title: 'node' }, 19));
+    expect(codes(err)).toEqual([CODE]);
   });
 
   it.each([

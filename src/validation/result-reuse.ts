@@ -56,6 +56,8 @@ export interface StoredResults extends MemosByKind {
 export interface RunStart {
   /** Whether the run counts towards `maxRepeatedChecks`. */
   counted: boolean;
+  /** `ValidationRun.built` before the run. */
+  built: number;
   errors: number;
   asyncTasks: number;
   deferredTasks: number;
@@ -154,12 +156,18 @@ function memosAt(report: Report, location: string | undefined): MemosByKind {
 }
 
 /**
- * Counts a run of `schema` for `json` that repeats earlier ones, and ends the validation past the limit. Returns whether
- * it counted; `storeResult` takes back a run that failed and built its details. The first
- * `FREE_REPEATS` for a value do not count: failed values repeat a few times each, so large invalid data would otherwise
- * reach the limit through its size.
+ * The rule of `maxRepeatedChecks`: a run of a node that repeats earlier ones for a value is charged, except for the
+ * first `FREE_REPEATS`, because failed values repeat a few times each and large invalid data would otherwise reach the
+ * limit through its size. Past the limit the validation ends. A charged run is refunded when it failed and its details
+ * were built or left out, because the detail budget already limits those, unless `maxErrors` is `Infinity`.
+ * Returns whether the run was charged.
  */
-function countRun(report: Report, schema: JsonSchemaInternal, json: unknown, location: string | undefined): boolean {
+function chargeRepeat(
+  report: Report,
+  schema: JsonSchemaInternal,
+  json: unknown,
+  location: string | undefined
+): boolean {
   const { run } = report;
   // `validate` returns at once for a spent report, so that is no run
   if (run.maxRepeatedChecks === Infinity || report.isSpent()) {
@@ -184,9 +192,22 @@ function countRun(report: Report, schema: JsonSchemaInternal, json: unknown, loc
   return true;
 }
 
+function refundRepeat(report: Report, start: RunStart): void {
+  const truncated = report.truncations > start.truncations;
+  if (
+    start.counted &&
+    // details of dropped branches alone do not make a run that passed one that failed
+    (truncated || (report.errors.length > start.errors && report.run.built > start.built)) &&
+    report.detailMode !== 'validity' &&
+    report.run.limit !== Infinity
+  ) {
+    report.run.repeatedChecks--;
+  }
+}
+
 /**
  * Applies an earlier result of `schema` for `json` to `report` and returns `undefined`. Without a usable one, counts the
- * run that follows towards `maxRepeatedChecks` and returns the state of `report` before it, for `storeResult`.
+ * run that follows towards `maxRepeatedChecks` and returns the state of `report` before it, for `finishRun`.
  *
  * The details that an earlier run built and dropped, as for a failed `anyOf` branch, are not built again and do not
  * count towards the detail budget of the validation.
@@ -227,10 +248,11 @@ export function reuseOrStart(
     }
     return undefined;
   }
-  const counted = countRun(report, schema, json, location);
+  const counted = chargeRepeat(report, schema, json, location);
   run.anchorReads ??= new Map();
   return {
     counted,
+    built: run.built,
     errors: report.errors.length,
     asyncTasks: report.asyncTasks.length,
     deferredTasks: deferredTaskCount(report),
@@ -270,7 +292,7 @@ function sameConditions(a: ResultMemoEntry, b: ResultMemoEntry): boolean {
   if (a.depthLeft !== b.depthLeft || a.rootMeta !== b.rootMeta || a.anchors?.length !== b.anchors?.length) {
     return false;
   }
-  const length = a.anchors === undefined ? 0 : a.anchors.length;
+  const length = a.anchors?.length ?? 0;
   for (let i = 0; i < length; i++) {
     if (a.anchors![i] !== b.anchors![i]) {
       return false;
@@ -286,17 +308,7 @@ function sameConditions(a: ResultMemoEntry, b: ResultMemoEntry): boolean {
  * rebuilt. An earlier entry with the same conditions is replaced, as after a nested run of the same node. Past
  * `MAX_ENTRIES` sets of conditions, the oldest entry is dropped.
  */
-export function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
-  if (
-    start.counted &&
-    // a report that is full leaves further details out
-    (report.errors.length > start.errors || report.truncations > start.truncations) &&
-    report.detailMode !== 'validity' &&
-    report.run.limit !== Infinity
-  ) {
-    // the run was needed for its details, and the detail budget already limits those
-    report.run.repeatedChecks--;
-  }
+function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
   if (report.asyncTasks.length !== start.asyncTasks || deferredTaskCount(report) !== start.deferredTasks) {
     return;
   }
@@ -339,4 +351,10 @@ export function storeResult(report: Report, schema: JsonSchemaInternal, json: un
   } else {
     byJson.set(json, sameConditions(stored, entry) ? entry : [stored, entry]);
   }
+}
+
+/** Settles the repeat count of a run that began at `start` and stores its result. */
+export function finishRun(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
+  refundRepeat(report, start);
+  storeResult(report, schema, json, start);
 }

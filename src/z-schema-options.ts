@@ -90,9 +90,9 @@ export interface ZSchemaOptions {
    * limit. Nor do repeats that fail and report their errors: `maxErrors` limits those, unless it is `Infinity`. With a
    * `customValidator`, a value means a value at its data location. Past the limit the call throws a
    * `ValidateError` with exactly one detail, code `MAX_REPEATED_CHECKS_EXCEEDED` and `params: [limit]`. `Infinity`
-   * turns the limit off. `0` allows only the free repeats; a negative number means 0, a fraction is rounded down, and a value that
-   * is not a number (or is `NaN`) means the default. Applies to data validation only, not to schema compilation or
-   * schema validation.
+   * turns the limit off. `0` allows only the free repeats; a negative number means 0, a fraction is rounded down,
+   * and a value that is not a number (or is `NaN`) means the default. Applies to data validation only, not to schema
+   * compilation or schema validation.
    */
   maxRepeatedChecks?: number;
   /**
@@ -201,18 +201,23 @@ export const resolveMaxErrors = (value: unknown): number => {
 };
 
 /**
+ * A number is rounded down (`Infinity` stays) and a negative one becomes 0; anything that is not a number (or is
+ * `NaN`) becomes `fallback`.
+ */
+function resolveCount(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return fallback;
+  }
+  return value < 0 ? 0 : Math.floor(value);
+}
+
+/**
  * The data-depth counter start value for a `maxDataDepth` value: a number is rounded down and a negative one
  * becomes 0; `Infinity` (and anything from `NO_DATA_DEPTH_LIMIT` up) becomes `NO_DATA_DEPTH_LIMIT`;
  * anything that is not a number (or is `NaN`) becomes the default.
  */
 export function resolveMaxDataDepth(value: unknown): number {
-  if (typeof value !== 'number' || Number.isNaN(value)) {
-    return DEFAULT_MAX_DATA_DEPTH;
-  }
-  if (value >= NO_DATA_DEPTH_LIMIT) {
-    return NO_DATA_DEPTH_LIMIT;
-  }
-  return value < 0 ? 0 : Math.floor(value);
+  return Math.min(resolveCount(value, DEFAULT_MAX_DATA_DEPTH), NO_DATA_DEPTH_LIMIT);
 }
 
 /**
@@ -220,10 +225,7 @@ export function resolveMaxDataDepth(value: unknown): number {
  * becomes 0; anything that is not a number (or is `NaN`) becomes the default.
  */
 export function resolveMaxRepeatedChecks(value: unknown): number {
-  if (typeof value !== 'number' || Number.isNaN(value)) {
-    return DEFAULT_MAX_REPEATED_CHECKS;
-  }
-  return value < 0 ? 0 : Math.floor(value);
+  return resolveCount(value, DEFAULT_MAX_REPEATED_CHECKS);
 }
 
 /**

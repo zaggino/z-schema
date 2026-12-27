@@ -32,9 +32,8 @@ export const findDynamicAnchorInScope = (scopeSchema: JsonSchemaInternal, anchor
 /** `findDynamicAnchorInScope`, remembered for the validation: it walks the whole scope. */
 function anchorInScope(report: Report, scope: JsonSchemaInternal, name: string): JsonSchemaInternal | undefined {
   const { run } = report;
-  // a customValidator may change the schema during the validation; once a node with reusable results ran, comparing
-  // them would repeat the walk for every scope each time
-  if (run.anchorReads === undefined && typeof report.options.customValidator === 'function') {
+  // without reusable results to compare, there is nothing to gain from keeping the targets
+  if (!run.reuses) {
     return findDynamicAnchorInScope(scope, name);
   }
   run.anchorTargets ??= new Map();

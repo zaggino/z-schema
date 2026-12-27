@@ -60,6 +60,7 @@ src/                  # Library source (TypeScript, ESM)
     unevaluated.ts    # unevaluatedItems/unevaluatedProperties validators and evaluated-annotation collection (collectEvaluated)
     ref.ts            # $dynamicRef/$recursiveRef resolution helpers, legacy $ref chain walker (walkLegacyRef)
     result-reuse.ts   # Reuse of results for repeated subschemas: memo entry, lookup and store helpers, and the maxRepeatedChecks count
+    settle-formats.ts # Passes that settle async formats before the final validation of a schema with repeated subschemas
   utils/              # Pure utility functions
     array.ts          # Array helpers: isUniqueArray (pairwise loop and per-item keys), difference
     clone.ts          # Deep/shallow clone
@@ -78,7 +79,7 @@ src/                  # Library source (TypeScript, ESM)
 test/
   spec/               # Test files (*.spec.ts, *.node-spec.ts, *.browser-spec.ts)
   fixtures/           # Test fixture data (sample schemas and JSON)
-  lib/                # Test helpers (create-manifest.ts, deferred-errors.ts, json-schema-test-suite.ts, object-helpers.ts, prototype-guard.ts, read-public-json.ts, unique-array-cases.ts, validate-results.ts)
+  lib/                # Test helpers (create-manifest.ts, deferred-errors.ts, json-schema-test-suite.ts, object-helpers.ts, prototype-guard.ts, read-public-json.ts, shared-schema-shapes.ts, unique-array-cases.ts, validate-results.ts)
   public/             # Browser test assets (served by Vitest browser)
   ZSchemaTestSuite/   # Legacy z-schema-specific test suite (JS files)
 json-schema-spec/     # Git submodule — official JSON Schema specifications

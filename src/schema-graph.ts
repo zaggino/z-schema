@@ -2,7 +2,7 @@ import type { JsonSchemaInternal } from './json-schema-versions.js';
 
 import { AT_DATA, AT_MAP, AT_SCHEMA, walkPosition } from './json-schema.js';
 import { isObject } from './utils/what-is.js';
-import { getDynamicRefAnchorName, walkLegacyRef } from './validation/ref.js';
+import { getDynamicRefAnchorName, RECURSIVE_ANCHOR, walkLegacyRef } from './validation/ref.js';
 
 /**
  * Marks the subschemas of a compiled schema where reusing a result within one validation can pay off.
@@ -40,9 +40,6 @@ interface Graph {
 
 // The root is the first node that is visited.
 const ROOT = 0;
-
-// `$recursiveAnchor` has no name of its own, and a `$dynamicAnchor` cannot be empty.
-const RECURSIVE_ANCHOR = '';
 
 const IN_PLACE_KEYWORDS: ReadonlySet<string> = new Set([
   'allOf',

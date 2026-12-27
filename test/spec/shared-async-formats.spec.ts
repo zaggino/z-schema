@@ -162,4 +162,153 @@ describe('async formats in shared definitions', () => {
 
     expect(() => validator.validate('x', { $defs, not: top })).toThrow('cannot be done in sync mode');
   });
+
+  it('does not call a callback format when there is no callback to report to', () => {
+    let calls = 0;
+    const validator = ZSchema.create();
+    validator.registerFormat('later', ((_value: unknown, done: (valid: boolean) => void) => {
+      calls++;
+      done(true);
+    }) as never);
+
+    expect(() => validator.validate('x', { $defs, ...top })).toThrow('cannot be done in sync mode');
+    expect(calls).toBe(0);
+  });
+
+  it.each([1, 8])('checks an object that a customValidator changed in place, %i levels', async (levels) => {
+    const { validator } = setup(
+      {
+        customValidator: (_report, schema, json) => {
+          if ((schema as { title?: string }).title === 'change') {
+            (json as { o: { v: string } }).o.v = 'bad';
+          }
+        },
+      },
+      (value) => Promise.resolve((value as { v: string }).v !== 'bad')
+    );
+    const many = manyPaths({ format: 'later' }, levels);
+    const schema = { $defs: many.$defs, allOf: [{ title: 'change' }, { properties: { o: many.top } }] };
+
+    const { valid: passed } = await validator.validate({ o: { v: 'good' } }, schema);
+    expect(passed).toBe(false);
+  });
+
+  const deep = { properties: { a: { properties: { b: { type: 'number' } } } } };
+
+  it.each([
+    ['a format', 1, { format: 'broken' }, 'x'],
+    ['a format', 8, { format: 'broken' }, 'x'],
+    ['data past maxDataDepth', 1, deep, { a: { b: 1 } }],
+    ['data past maxDataDepth', 8, deep, { a: { b: 1 } }],
+  ])('ignores what %s throws behind an async condition that fails, %i levels', async (_name, levels, then, data) => {
+    const { validator } = setup({ maxDataDepth: 1 }, () => Promise.resolve(false));
+    validator.registerFormat('broken', () => {
+      throw new Error('broken');
+    });
+    const many = manyPaths({ format: 'later' }, levels);
+    // oxlint-disable-next-line unicorn/no-thenable -- a JSON Schema keyword
+    const schema = { $defs: many.$defs, if: many.top, then };
+
+    const { valid: passed } = await validator.validate(data, schema);
+    expect(passed).toBe(true);
+  });
+
+  it('gives a format the value that a customValidator has prepared for it', async () => {
+    const { validator } = setup({
+      customValidator: (_report, schema, json) => {
+        if ((schema as { title?: string }).title === 'trim') {
+          (json as { name: string }).name = (json as { name: string }).name.trim();
+        }
+      },
+    });
+    validator.registerFormat('trimmed', (value: unknown) => {
+      if (value !== (value as string).trim()) {
+        throw new Error('not trimmed');
+      }
+      return true;
+    });
+    const many = manyPaths({ format: 'trimmed' });
+    const schema = { $defs: many.$defs, allOf: [{ title: 'trim' }, { properties: { name: many.top } }] };
+
+    const { valid: passed } = await validator.validate({ name: ' x ' }, schema);
+    expect(passed).toBe(true);
+  });
+
+  it.each([
+    [
+      'maxItems',
+      { type: 'array', maxItems: 1, items: { format: 'later' } },
+      ['x', 'y'],
+      ['x', 'y'],
+      'ARRAY_LENGTH_LONG',
+    ],
+    ['maxLength', { maxLength: 1, format: 'later' }, 'xyz', ['xyz'], 'MAX_LENGTH'],
+  ])('calls a format once for each value over %s with a customValidator', async (_name, leaf, data, values, code) => {
+    const { calls, validator } = setup({ customValidator: () => {} }, () => Promise.resolve(true));
+    const many = manyPaths(leaf, 12);
+
+    const result = await validator.validate(data, { $defs: many.$defs, ...many.top });
+    expect(codes(result)).toContain(code);
+    expect(calls).toEqual(values);
+  });
+
+  it.each(['promise', 'callback'])(
+    'calls a %s format once for a value that a customValidator put in place',
+    async (kind) => {
+      const calls: unknown[] = [];
+      const validator = ZSchema.create({
+        async: true,
+        safe: true,
+        customValidator: (_report, schema, json) => {
+          if ((schema as { title?: string }).title === 'trim') {
+            (json as { name: string }).name = (json as { name: string }).name.trim();
+          }
+        },
+      });
+      const callback = (value: unknown, done: (valid: boolean) => void) => {
+        calls.push(value);
+        done(true);
+      };
+      const promised = (value: unknown) => {
+        calls.push(value);
+        return Promise.resolve(true);
+      };
+      validator.registerFormat('later', (kind === 'promise' ? promised : callback) as never);
+      const schema = { $defs, allOf: [{ title: 'trim' }, { properties: { name: top } }] };
+
+      const { valid: passed } = await validator.validate({ name: ' x ' }, schema);
+      expect(passed).toBe(true);
+      expect(calls).toEqual([' x ', 'x']);
+    }
+  );
+
+  it('calls a globally registered format once for a value that many paths reach', async () => {
+    const calls: unknown[] = [];
+    ZSchema.registerFormat('shared-global', (value: unknown) => {
+      calls.push(value);
+      return Promise.resolve(true);
+    });
+    try {
+      const many = manyPaths({ format: 'shared-global' });
+      const validator = ZSchema.create({ async: true, safe: true });
+
+      const { valid: passed } = await validator.validate('x', { $defs: many.$defs, ...many.top });
+      expect(passed).toBe(true);
+      expect(calls).toEqual(['x']);
+    } finally {
+      ZSchema.unregisterFormat('shared-global');
+    }
+  });
+
+  it('keeps the options of each of two validations that overlap', async () => {
+    const { validator } = setup({}, () => Promise.resolve(false));
+    const schema = { $defs, ...top };
+
+    const [first, second] = await Promise.all([
+      validator.validate('x', schema),
+      validator.validate('x', schema, { includeErrors: ['INVALID_TYPE'] }),
+    ]);
+    expect(first.valid).toBe(false);
+    expect(second.valid).toBe(true);
+  });
 });
