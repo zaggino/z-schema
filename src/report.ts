@@ -40,6 +40,8 @@ export interface ValidationRun {
   resultMemo: ResultMemo | undefined;
   /** The same for values that were the `unevaluated*` instance (`Report.__$unevaluatedInstance`). */
   unevaluatedMemo: ResultMemo | undefined;
+  /** The same for runs that `breakOnFirstError` had stopped at entry: they check less than other runs. */
+  stoppedMemo: ResultMemo | undefined;
   /**
    * Counts every point where a result can depend on the dynamic scope or recursive anchor stacks: resolving a
    * `$recursiveRef` or `$dynamicRef`, collecting annotations for `unevaluated*`, and reusing a result that depends on
@@ -332,6 +334,7 @@ const newRun = (limit: number): ValidationRun => ({
   stackReads: 0,
   resultMemo: undefined,
   unevaluatedMemo: undefined,
+  stoppedMemo: undefined,
 });
 
 export class Report {
@@ -478,6 +481,7 @@ export class Report {
   endRun(): void {
     this.run.resultMemo = undefined;
     this.run.unevaluatedMemo = undefined;
+    this.run.stoppedMemo = undefined;
   }
 
   /**

@@ -139,12 +139,32 @@ const forEachInput = (run: (shape: Shape, version: number, kind: Kind, inCycle: 
   }
 };
 
+/** Counts the reads of the properties and items of `value`. */
+const countingReads = <T extends object>(value: T) => {
+  const counter = { reads: 0 };
+  const data = new Proxy(value, {
+    get(target, key, receiver) {
+      counter.reads++;
+      return Reflect.get(target, key, receiver) as unknown;
+    },
+    getOwnPropertyDescriptor(target, key) {
+      counter.reads++;
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+    ownKeys(target) {
+      counter.reads++;
+      return Reflect.ownKeys(target);
+    },
+  });
+  return { counter, data };
+};
+
 const LEVELS = 18;
 const SLOW = 60_000;
 const MAX_ERRORS = 5;
 
 describe('definitions shared by many paths', () => {
-  it('checks the leaf a number of times linear in the schema levels', { timeout: SLOW }, () => {
+  it('reuses the result of the leaf', { timeout: SLOW }, () => {
     const outside: string[] = [];
     forEachInput((shape, version, kind, inCycle) => {
       const schema = viaReferences(shape, version, LEVELS, kind, inCycle);
@@ -192,6 +212,80 @@ describe('definitions shared by many paths', () => {
   );
 });
 
+describe('runs that breakOnFirstError has stopped', () => {
+  // `first` fails before `second` is checked
+  const schemaOf = (level: Shape['level'], levels: number, byReference: boolean): object => {
+    const build = (i: number): object => {
+      if (i === 0) {
+        return { format: 'count' };
+      }
+      const below = () => (byReference ? { $ref: `#/$defs/L${i - 1}` } : build(i - 1));
+      return level(below, below);
+    };
+    const $defs: Record<string, unknown> = {};
+    for (let i = 0; i <= (byReference ? levels : -1); i++) {
+      $defs[`L${i}`] = build(i);
+    }
+    return {
+      properties: { first: { type: 'string' }, second: byReference ? { $ref: `#/$defs/L${levels}` } : build(levels) },
+      $defs,
+    };
+  };
+  const data = { first: 1, second: { a: 1, b: 1 } };
+
+  it.each<[string, Shape['level']]>([
+    ['dependentSchemas', (p, q) => ({ dependentSchemas: { a: p(), b: q() } })],
+    ['allOf', (p, q) => ({ allOf: [p(), q()] })],
+  ])('reuse results with %s', (_name, level) => {
+    const { counter, validator } = counting('draft2020-12', true, { breakOnFirstError: true });
+    expect(validator.validate(data, schemaOf(level, LEVELS, true)).valid).toBe(false);
+    expect(counter.calls).toBeGreaterThan(0);
+    expect(counter.calls).toBeLessThan(4 * LEVELS);
+
+    const details = [true, false].map((byReference) => {
+      const run = counting('draft2020-12', false, { breakOnFirstError: true }).validator;
+      return project(run.validate(data, schemaOf(level, 7, byReference)).err?.details, true);
+    });
+    expect(details[0]).toEqual(details[1]);
+  });
+
+  // The first branch fails at `first`, so its run of `shared` is stopped and checks only `minProperties`, which holds.
+  // The full run in the second branch fails.
+  it('keep their results apart from those of full runs', () => {
+    const shared = { $ref: '#/$defs/shared' };
+    const branch = (first: object) => ({ properties: { first, second: shared } });
+    const schema = {
+      anyOf: [branch({ type: 'string' }), branch({})],
+      $defs: { shared: { minProperties: 0, required: ['z'], properties: { back: shared, again: shared } } },
+    };
+    expect(ZSchema.create({ safe: true, breakOnFirstError: true }).validate(data, schema).valid).toBe(false);
+  });
+});
+
+describe('references that move to an outer anchor', () => {
+  it.each([
+    ['$recursiveRef', 'draft2019-09', { $recursiveAnchor: true }, { $recursiveRef: '#' }],
+    ['$dynamicRef', 'draft2020-12', { $dynamicAnchor: 'node' }, { $dynamicRef: '#node' }],
+  ] as const)('reuse results with %s', (_name, version, anchor, reference) => {
+    const schema = {
+      $id: 'https://example.com/outer',
+      ...anchor,
+      allOf: [{ $ref: 'inner' }, { $ref: 'inner' }],
+      $defs: { inner: { $id: 'inner', ...anchor, format: 'count', properties: { a: reference } } },
+    };
+    let data: object = {};
+    for (let i = 0; i < LEVELS; i++) {
+      data = { a: data };
+    }
+    for (const valid of [true, false]) {
+      const { counter, validator } = counting(version, valid, { maxErrors: MAX_ERRORS });
+      expect(validator.validate(data, schema).valid).toBe(valid);
+      expect(counter.calls).toBeGreaterThanOrEqual(LEVELS);
+      expect(counter.calls).toBeLessThan(10 * MAX_ERRORS + 4 * LEVELS);
+    }
+  });
+});
+
 // Data with an unevaluated property or item is invalid. The rows use no custom format, so cached runs take the compiled
 // validator too.
 const EVALUATED = [
@@ -233,33 +327,19 @@ const evaluatedSchema = (row: EvaluatedRow, levels: number, byReference: boolean
 };
 
 describe('evaluated keys of definitions shared by many paths', () => {
-  it('reads the data a number of times polynomial in the schema levels', () => {
+  it('visits a shared definition once per collection', () => {
     const levels = 16;
     const outside: string[] = [];
     for (const row of EVALUATED_ROWS) {
       const schema = evaluatedSchema(row, levels, true);
       for (const valid of [true, false]) {
-        let reads = 0;
-        const data = new Proxy(valid ? row.valid : row.invalid, {
-          get(target, key, receiver) {
-            reads++;
-            return Reflect.get(target, key, receiver) as unknown;
-          },
-          getOwnPropertyDescriptor(target, key) {
-            reads++;
-            return Reflect.getOwnPropertyDescriptor(target, key);
-          },
-          ownKeys(target) {
-            reads++;
-            return Reflect.ownKeys(target);
-          },
-        });
+        const { data, counter } = countingReads(valid ? row.valid : row.invalid);
         const validator = ZSchema.create({ version: VERSIONS[row.version], safe: true, maxErrors: MAX_ERRORS });
         for (const run of ['first', 'cached']) {
-          reads = 0;
+          counter.reads = 0;
           const result = validator.validate(data, schema);
-          if (result.valid !== valid || reads > 10 * levels * levels) {
-            outside.push(`${row.keyword} ${VERSIONS[row.version]} ${row.everyLevel} ${valid} ${run}: ${reads}`);
+          if (result.valid !== valid || counter.reads > 10 * levels * levels) {
+            outside.push(`${row.keyword} ${VERSIONS[row.version]} ${row.everyLevel} ${valid} ${run}: ${counter.reads}`);
           }
         }
       }
@@ -320,33 +400,22 @@ describe('evaluated keys of definitions shared by many paths', () => {
     }
   });
 
-  it('stops collecting past the depth limit once the error details are used up', () => {
-    const levels = 40;
+  it.each([
+    ['reported', undefined, 'COLLECT_EVALUATED_DEPTH_EXCEEDED'],
+    ['excluded', { excludeErrors: ['COLLECT_EVALUATED_DEPTH_EXCEEDED' as const] }, 'OBJECT_UNEVALUATED_PROPERTIES'],
+  ])('visits a definition past the depth limit once per depth, errors %s', (_name, filter, code) => {
+    const levels = 20;
     const table: Record<string, unknown> = { L0: { properties: { a: {} } } };
     for (let i = 1; i <= levels; i++) {
       const below = { $ref: `#/$defs/L${i - 1}` };
       table[`L${i}`] = { properties: { a: {} }, allOf: [below, { ...below }] };
     }
     const schema = { allOf: [{ $ref: `#/$defs/L${levels}` }], unevaluatedProperties: false, $defs: table };
-    const readsAt = (maxRecursionDepth: number) => {
-      let reads = 0;
-      const data = new Proxy(
-        { a: 1 },
-        {
-          getOwnPropertyDescriptor(target, key) {
-            reads++;
-            return Reflect.getOwnPropertyDescriptor(target, key);
-          },
-        }
-      );
-      const result = ZSchema.create({ safe: true, maxRecursionDepth, maxErrors: MAX_ERRORS }).validate(data, schema);
-      expect(result.err?.details?.[0]?.code).toBe('COLLECT_EVALUATED_DEPTH_EXCEEDED');
-      expect(result.err?.truncated).toBe(true);
-      return reads;
-    };
-
-    // the reads grow with the depth, not with the number of paths
-    expect(readsAt(32)).toBeLessThan(2 * readsAt(24));
+    const { data, counter } = countingReads({ a: 1, b: 2 });
+    const validator = ZSchema.create({ safe: true, maxRecursionDepth: 2 * levels - 4, maxErrors: MAX_ERRORS });
+    const result = validator.validate(data, schema, filter);
+    expect(result.err?.details?.[0]?.code).toBe(code);
+    expect(counter.reads).toBeLessThan(10 * levels * levels);
   });
 
   it('collects inside `contains` independently of the collection that runs it', () => {

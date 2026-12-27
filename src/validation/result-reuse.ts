@@ -22,6 +22,9 @@ export interface ResultMemoEntry {
 /** Stored results by schema node and then by data value. */
 export type ResultMemo = Map<object, Map<unknown, ResultMemoEntry>>;
 
+/** The memos of `ValidationRun`. */
+type MemoName = 'resultMemo' | 'unevaluatedMemo' | 'stoppedMemo';
+
 /**
  * What a report held before a repeated node ran, to tell afterwards whether the run can be stored.
  *
@@ -32,7 +35,7 @@ export interface RunStart {
   asyncTasks: number;
   deferredTasks: number;
   depthLeft: number;
-  unevaluated: boolean;
+  memo: MemoName;
   rootMeta: unknown;
   stackReads: number;
   truncations: number;
@@ -56,37 +59,52 @@ function deferredTaskCount(report: Report): number {
   return report.deferredAsyncTasks === undefined ? 0 : report.deferredAsyncTasks.length;
 }
 
-/** The root schema's meta-schema as `validate` will see it: a node without its own one falls back to this. */
-function rootMetaOf(report: Report, schema: JsonSchemaInternal): unknown {
-  return (report.rootSchema ?? schema).__$schemaResolved;
+/**
+ * The root schema's meta-schema as `validate` will see it: a node without its own one falls back to this. `entered` is
+ * the node `validate` was called with, which becomes the root when the report has none: the holder of a legacy `$ref`,
+ * else the repeated node itself.
+ */
+function rootMetaOf(report: Report, entered: JsonSchemaInternal): unknown {
+  return (report.rootSchema ?? entered).__$schemaResolved;
+}
+
+/** Whether results may be reused or stored at all: a `customValidator` is called for every value. */
+export function canReuse(ctx: ZSchemaBase): boolean {
+  return typeof ctx.options.customValidator !== 'function';
 }
 
 /**
- * Whether a repeated node may reuse or store results in `report`. Not with a `customValidator`, which is called for
- * every value, and not when `breakOnFirstError` has already stopped the report at entry.
+ * The memo for a run on `json` that starts now. A run that `breakOnFirstError` has stopped at entry checks only
+ * references and the first keyword, so its results are kept apart. It collects no annotations, so for such a run it does
+ * not matter whether `json` is the unevaluated instance.
  */
-export function canReuse(ctx: ZSchemaBase, report: Report): boolean {
-  return (
-    typeof ctx.options.customValidator !== 'function' && !(ctx.options.breakOnFirstError && report.errors.length > 0)
-  );
+function memoFor(ctx: ZSchemaBase, report: Report, json: unknown): MemoName {
+  if (ctx.options.breakOnFirstError && report.errors.length > 0) {
+    return 'stoppedMemo';
+  }
+  return report.__$unevaluatedInstance === json ? 'unevaluatedMemo' : 'resultMemo';
 }
 
 /**
  * The earlier result for `json` at `schema` that `report` can use, when everything it depends on matches: the
- * remaining data depth (objects and arrays only, because a primitive has no nested levels), whether `json` is the
- * unevaluated instance (each case has a memo of its own), the root meta-schema, and the dynamic scope and recursive
- * anchor stacks when the run read them. An invalid result is usable only in a validity-only report, because any other
- * report needs the details rebuilt.
+ * remaining data depth (objects and arrays only, because a primitive has no nested levels), the kind of run (each has a
+ * memo of its own, see `memoFor`), the root meta-schema, and the dynamic scope and recursive anchor stacks when the run
+ * read them. An invalid result is usable only in a validity-only report, because any other report needs the details
+ * rebuilt.
  */
-export function findReusable(report: Report, schema: JsonSchemaInternal, json: unknown): ResultMemoEntry | undefined {
-  const { run } = report;
-  const memo = report.__$unevaluatedInstance === json ? run.unevaluatedMemo : run.resultMemo;
-  const entry = memo?.get(schema)?.get(json);
+export function findReusable(
+  ctx: ZSchemaBase,
+  report: Report,
+  schema: JsonSchemaInternal,
+  json: unknown,
+  entered: JsonSchemaInternal
+): ResultMemoEntry | undefined {
+  const entry = report.run[memoFor(ctx, report, json)]?.get(schema)?.get(json);
   if (
     entry === undefined ||
     (!entry.valid && report.detailMode !== 'validity') ||
     (entry.depthLeft !== report.dataDepthLeft && typeof json === 'object' && json !== null) ||
-    entry.rootMeta !== rootMetaOf(report, schema)
+    entry.rootMeta !== rootMetaOf(report, entered)
   ) {
     return undefined;
   }
@@ -100,31 +118,32 @@ export function findReusable(report: Report, schema: JsonSchemaInternal, json: u
   return entry;
 }
 
-/** Whether results of `schema` are reused for `json`: the marks differ for primitives (see `schema-graph.ts`). */
+/** Whether results of `schema` are reused for `json`: the mark says whether that includes primitives. */
 export function isRepeatedFor(schema: JsonSchemaInternal, json: unknown): boolean {
-  return (typeof json === 'object' && json !== null ? schema.__$repeated : schema.__$repeatedInPlace) === true;
+  const mark = schema.__$repeated;
+  return mark !== undefined && (mark === 'all' || (typeof json === 'object' && json !== null));
 }
 
 /** Records the state of `report` before a repeated node runs. */
-export function captureStart(report: Report, schema: JsonSchemaInternal, json: unknown): RunStart {
+export function captureStart(ctx: ZSchemaBase, report: Report, json: unknown, entered: JsonSchemaInternal): RunStart {
   return {
     errors: report.errors.length,
     asyncTasks: report.asyncTasks.length,
     deferredTasks: deferredTaskCount(report),
     depthLeft: report.dataDepthLeft,
-    unevaluated: report.__$unevaluatedInstance === json,
-    rootMeta: rootMetaOf(report, schema),
+    memo: memoFor(ctx, report, json),
+    rootMeta: rootMetaOf(report, entered),
     stackReads: report.run.stackReads,
     truncations: report.truncations,
   };
 }
 
 /**
- * Stores the result of a run that began at `start`. Valid results are always stored. Invalid ones are stored only
- * in a validity-only report, because a report that keeps details needs them rebuilt. Nothing is stored when the run
- * queued async tasks or when the report was truncated during the run (it can hide errors). An earlier entry for the
- * value is replaced: a run follows a missed lookup, or a nested run of the same node stored first, and in both cases
- * the newer result is correct for its own conditions.
+ * Stores the result of a run that began at `start`, unless the run queued async tasks. A run without new errors is
+ * stored as valid, but not when the report was truncated during it, because that can hide errors. A run with new errors
+ * is stored as invalid, truncated or not, and only in a validity-only report: any other report needs the details
+ * rebuilt. An earlier entry for the value is replaced: a run follows a missed lookup, or a nested run of the same node
+ * stored first, and in both cases the newer result is correct for its own conditions.
  */
 export function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
   if (report.asyncTasks.length !== start.asyncTasks || deferredTaskCount(report) !== start.deferredTasks) {
@@ -136,13 +155,17 @@ export function storeResult(report: Report, schema: JsonSchemaInternal, json: un
     return;
   }
   const { run } = report;
-  const memo: ResultMemo = start.unevaluated ? (run.unevaluatedMemo ??= new Map()) : (run.resultMemo ??= new Map());
+  let memo = run[start.memo];
+  if (memo === undefined) {
+    memo = new Map();
+    run[start.memo] = memo;
+  }
   let byJson = memo.get(schema);
   if (byJson === undefined) {
     byJson = new Map();
     memo.set(schema, byJson);
   }
-  const stackDependent = report.run.stackReads !== start.stackReads;
+  const stackDependent = run.stackReads !== start.stackReads;
   byJson.set(json, {
     depthLeft: start.depthLeft,
     rootMeta: start.rootMeta,

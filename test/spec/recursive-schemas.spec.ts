@@ -32,6 +32,15 @@ const projectDeep = (details: DetailLike[] | undefined): unknown[] =>
     inner: projectDeep(inner),
   }));
 
+const withoutSchemaPaths = (details: DetailLike[] | undefined): unknown[] =>
+  (details ?? []).map(({ code, path, params, keyword, inner }) => ({
+    code,
+    path,
+    params,
+    keyword,
+    inner: withoutSchemaPaths(inner),
+  }));
+
 const node = (properties: Record<string, unknown>) => ({
   type: 'object',
   properties,
@@ -228,7 +237,7 @@ const CODES = { anyOf: 'ANY_OF_MISSING', oneOf: 'ONE_OF_MISSING' } as const;
 const SLOW = 60_000;
 const CALLS = { empty: 9, recursive: 270 };
 
-// A small maxErrors keeps the invalid runs short: the tests measure growth per level, not the default budget.
+// A small maxErrors keeps the invalid runs short: the tests count calls, not the default budget.
 const describeChildWorkDone = (extra: ZSchemaOptions = {}) => {
   // Schema objects parsed from JSON are all distinct, where the literal shares `filters` and `kind` between members.
   const build =
@@ -396,8 +405,8 @@ describe('recursive schemas with repeated subschemas', () => {
       });
 
       // The nested data reaches the Filter schema through two branches at every level. A format function that
-      // counts its calls shows how many times the schema is evaluated. The tests measure growth per level, not the
-      // default budget, so a small maxErrors keeps the invalid runs short.
+      // counts its calls shows how many times the schema is evaluated. A small maxErrors keeps the
+      // invalid runs short.
       describe('work done per validation', () => {
         const setup = () => {
           const counter = { calls: 0 };
@@ -602,14 +611,6 @@ describe('recursive schemas with repeated subschemas', () => {
     });
 
     it('reports the details of the inlined schema for an invalid primitive', () => {
-      const withoutSchemaPaths = (details: DetailLike[] | undefined): unknown[] =>
-        (details ?? []).map(({ code, path, params, keyword, inner }) => ({
-          code,
-          path,
-          params,
-          keyword,
-          inner: withoutSchemaPaths(inner),
-        }));
       for (const level of [twice, eitherOfTwo]) {
         const viaRef = chainSchema(3, leafList(3), level);
         const expanded = inlinedChain(3, 2, (items) => ({ type: ['string', 'array'], format: 'count', items }), level);
@@ -780,14 +781,6 @@ describe('recursive schemas with repeated subschemas', () => {
   describe.each(['draft-04', 'draft-06', 'draft-07'] as const)('references in %s', (version) => {
     const schemaPaths = (details: DetailLike[] | undefined): string[] =>
       (details ?? []).flatMap(({ schemaPath, inner }) => [String(schemaPath), ...schemaPaths(inner)]);
-    const withoutSchemaPaths = (details: DetailLike[] | undefined): unknown[] =>
-      (details ?? []).map(({ code, path, params, keyword, inner }) => ({
-        code,
-        path,
-        params,
-        keyword,
-        inner: withoutSchemaPaths(inner),
-      }));
 
     describeChildWorkDone({ version });
 

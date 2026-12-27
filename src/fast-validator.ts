@@ -192,9 +192,9 @@ function checkOnce(run: DataDepthRun, slot: { fn: FastValidator }, node: object,
   return passed;
 }
 
-/** Wraps the check of a repeated subschema so results are reused for the values its marks name (`schema-graph.ts`). */
+/** Wraps the check of a repeated subschema so results are reused for the values its mark names (`schema-graph.ts`). */
 function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }, node: JsonSchemaInternal): FastValidator {
-  if (node.__$repeatedInPlace === true) {
+  if (node.__$repeated === 'all') {
     return (json) => checkOnce(run, slot, node, json);
   }
   return (json) => (typeof json === 'object' && json !== null ? checkOnce(run, slot, node, json) : slot.fn(json));
@@ -217,7 +217,7 @@ function compileNode(state: DriverState, node: unknown): FastValidator {
   }
   // Registered before descending so a recursive reference to this node terminates.
   const slot = { fn: ALWAYS_FALSE };
-  const repeated = schema.__$repeated === true;
+  const repeated = schema.__$repeated !== undefined;
   const wrapper: FastValidator = repeated ? memoizeByData(state.depth, slot, schema) : (json) => slot.fn(json);
   state.memo.set(schema, wrapper);
   const finish = (built: FastValidator): FastValidator => {

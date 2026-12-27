@@ -1,5 +1,6 @@
 import type { JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
 import type { Report } from './report.js';
+import type { ResultMemoEntry, RunStart } from './validation/result-reuse.js';
 import type { JsonValidatorFn } from './validation/shared.js';
 import type { SizeLimit, SizeLimitFlags } from './validation/size-limits.js';
 import type { ZSchemaBase } from './z-schema-base.js';
@@ -610,55 +611,34 @@ function runCustomValidator(
   planEpoch++;
 }
 
+/** Applies an earlier result to `report`. Returns what `validate` would. */
+function applyReused(report: Report, entry: ResultMemoEntry): boolean {
+  if (entry.stackDependent) {
+    // an enclosing run that gets stored depends on the stacks too
+    report.run.stackReads++;
+  }
+  if (!entry.valid) {
+    report.addValidityFailure();
+  }
+  return report.errors.length === 0;
+}
+
 /**
  * Validates `json` against a schema node that several branches of the schema can reach, reusing the result
  * of an earlier run of the same node on the same value (see `result-reuse.ts` for what a result depends on).
  */
 function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown): boolean {
-  if (!canReuse(ctx, report)) {
+  if (!canReuse(ctx)) {
     return validate(ctx, report, schema, json, false);
   }
-  const entry = findReusable(report, schema, json);
+  const entry = findReusable(ctx, report, schema, json, schema);
   if (entry !== undefined) {
-    if (entry.stackDependent) {
-      // an enclosing run that gets stored depends on the stacks too
-      report.run.stackReads++;
-    }
-    if (entry.valid) {
-      return true;
-    }
-    report.addValidityFailure();
-    return false;
+    return applyReused(report, entry);
   }
-  const start = captureStart(report, schema, json);
+  const start = captureStart(ctx, report, json, schema);
   const result = validate(ctx, report, schema, json, false);
   storeResult(report, schema, json, start);
   return result;
-}
-
-/**
- * Validates `json` against the repeated target of a legacy-draft `$ref`. `holder`, the node with the `$ref`, stays
- * the root schema when nothing is above it, and schema paths are relative to the target.
- */
-function validateRepeatedTarget(
-  ctx: ZSchemaBase,
-  report: Report,
-  holder: JsonSchemaInternal,
-  target: JsonSchemaInternal,
-  json: unknown
-): boolean {
-  const isRoot = !report.rootSchema;
-  if (isRoot) {
-    report.rootSchema = holder;
-  }
-  const savedSchemaPath = report.schemaPath;
-  report.schemaPath = [];
-  validateRepeated(ctx, report, target, json);
-  report.schemaPath = savedSchemaPath;
-  if (isRoot) {
-    report.rootSchema = undefined;
-  }
-  return report.errors.length === 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -709,17 +689,23 @@ export function validate(
     return true;
   }
 
-  // Legacy drafts move to the `$ref` target below without calling `validate` for it, so its mark is read here.
+  // Legacy drafts move to the `$ref` target below without calling `validate` for it, so its result is looked up here and
+  // stored at the end. Going through `validateRepeated` would add two stack frames per data level.
   let legacyTarget: ReturnType<typeof walkLegacyRef>;
+  let targetStart: RunStart | undefined;
   if (schema.$ref !== undefined && !isModernDraft(ctx.options.version)) {
     legacyTarget = walkLegacyRef(schema);
     if (
       legacyTarget !== schema &&
       isResolvedLegacyTarget(legacyTarget) &&
       isRepeatedFor(legacyTarget, json) &&
-      canReuse(ctx, report)
+      canReuse(ctx)
     ) {
-      return validateRepeatedTarget(ctx, report, schema, legacyTarget, json);
+      const entry = findReusable(ctx, report, legacyTarget, json, schema);
+      if (entry !== undefined) {
+        return applyReused(report, entry);
+      }
+      targetStart = captureStart(ctx, report, json, schema);
     }
   }
 
@@ -959,6 +945,10 @@ export function validate(
   // we don't need the root pointer anymore
   if (isRoot) {
     report.rootSchema = undefined;
+  }
+
+  if (targetStart !== undefined) {
+    storeResult(report, schema, json, targetStart);
   }
 
   // return valid just to be able to break at some code points

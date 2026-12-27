@@ -19,32 +19,42 @@ const NO_KEYS: readonly string[] = Object.freeze([]);
 /** The state of one collection. A `contains` or branch check run during it starts its own. */
 interface Evaluation {
   readonly keys: Set<number | string>;
-  /** The greatest depth at which each repeated node was visited, created at the first such node. */
-  visited: Map<object, number> | undefined;
+  /**
+   * The visits of each repeated node: the number of depth errors a visit led to, by the depth it was made at. Created at
+   * the first such node.
+   */
+  visits: Map<object, Array<number | undefined>> | undefined;
   /** The number of `COLLECT_EVALUATED_DEPTH_EXCEEDED` errors so far. Compiled collectors defer instead of counting. */
   depthErrors: number;
 }
 
-const startEvaluation = (): Evaluation => ({ keys: new Set(), visited: undefined, depthErrors: 0 });
+const startEvaluation = (): Evaluation => ({ keys: new Set(), visits: undefined, depthErrors: 0 });
 
 /**
- * Records a visit of a repeated node. `true` when an earlier visit at the same or a greater depth makes this one
- * redundant: the keys only accumulate, and a visit that returned `true` has ended the collection. A deeper visit runs
- * again because it can exceed `maxRecursionDepth` where the earlier one did not.
+ * The visits of a repeated node so far. A second visit at the same depth finds the same keys and the same depth errors,
+ * and a visit that returned `true` has ended the collection, so only its errors have to be repeated.
  */
-function wasVisited(evaluation: Evaluation, node: object, depth: number): boolean {
-  let { visited } = evaluation;
-  if (visited === undefined) {
-    visited = new Map<object, number>();
-    evaluation.visited = visited;
-  } else {
-    const recorded = visited.get(node);
-    if (recorded !== undefined && depth <= recorded) {
-      return true;
+function visitsOf(evaluation: Evaluation, node: object): Array<number | undefined> {
+  evaluation.visits ??= new Map<object, Array<number | undefined>>();
+  let ofNode = evaluation.visits.get(node);
+  if (ofNode === undefined) {
+    ofNode = [];
+    evaluation.visits.set(node, ofNode);
+  }
+  return ofNode;
+}
+
+/** Reports the `count` depth errors of an earlier visit again, up to the point where one more changes nothing. */
+function repeatDepthErrors(report: Report, evaluation: Evaluation, depth: number, count: number): void {
+  evaluation.depthErrors = Math.min(evaluation.depthErrors + count, Number.MAX_SAFE_INTEGER);
+  for (let i = 0; i < count; i++) {
+    const { built } = report.run;
+    report.addError('COLLECT_EVALUATED_DEPTH_EXCEEDED', [depth]);
+    // an error that `excludeErrors` or `includeErrors` leaves out is not counted
+    if (report.run.built === built || report.isSpent()) {
+      return;
     }
   }
-  visited.set(node, depth);
-  return false;
 }
 
 /** Adds the first `min(count, length)` indices. */
@@ -150,29 +160,25 @@ function collectEvaluated(
     return false;
   }
 
-  if (depth > (ctx.options.maxRecursionDepth ?? DEFAULT_MAX_RECURSION_DEPTH)) {
+  const maxDepth = ctx.options.maxRecursionDepth ?? DEFAULT_MAX_RECURSION_DEPTH;
+  if (depth > maxDepth) {
     report.addError('COLLECT_EVALUATED_DEPTH_EXCEEDED', [depth]);
     evaluation.depthErrors++;
     return false;
   }
-  // Visits cut at the depth limit are not recorded, so the used-up error budget is what ends a collection that keeps
-  // running into the limit. Counting everything as evaluated adds no further error to the invalid report.
-  if (evaluation.depthErrors > 0 && report.isSpent()) {
-    report.markTruncated();
-    return true;
-  }
-  if (currentSchema.__$repeated !== true) {
+  if (currentSchema.__$repeated === undefined) {
     return collectFromNode(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
   }
-  if (wasVisited(evaluation, currentSchema, depth)) {
+  const visits = visitsOf(evaluation, currentSchema);
+  const earlier = visits[depth];
+  if (earlier !== undefined) {
+    // the depth grows by one per step, so every depth error names the first depth past the limit
+    repeatDepthErrors(report, evaluation, Math.floor(maxDepth) + 1, earlier);
     return false;
   }
-  const { depthErrors } = evaluation;
+  const before = evaluation.depthErrors;
   const all = collectFromNode(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
-  // A visit cut at the depth limit is forgotten: a shallower one collects more, and a repeat reports its errors again.
-  if (evaluation.depthErrors !== depthErrors) {
-    evaluation.visited!.delete(currentSchema);
-  }
+  visits[depth] = evaluation.depthErrors - before;
   return all;
 }
 
@@ -651,12 +657,18 @@ function collectorFor(state: BuildState, node: unknown, mode: EvaluatedMode): Co
     mode === 'items'
       ? compileItemsCollector(state, schema, maxDepth, tail)
       : compilePropertiesCollector(state, schema, maxDepth, tail);
-  // the built collector checks the depth itself: a visit too deep is never skipped, as no recorded depth reaches it
+  // a visit past the depth limit throws, so a recorded one led to no depth errors
   const collect: Collector =
-    schema.__$repeated === true
-      ? (json, keys, evaluation, depth) =>
-          !wasVisited(evaluation, schema, depth) && built(json, keys, evaluation, depth)
-      : built;
+    schema.__$repeated === undefined
+      ? built
+      : (json, keys, evaluation, depth) => {
+          const visits = visitsOf(evaluation, schema);
+          if (visits[depth] !== undefined) {
+            return false;
+          }
+          visits[depth] = 0;
+          return built(json, keys, evaluation, depth);
+        };
   slot.fn = collect;
   memo.set(schema, collect);
   return collect;

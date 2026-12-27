@@ -25,8 +25,8 @@ const members = (ref: (name: string) => string) => ({
   Term: { type: 'object', required: ['field', 'value'], properties: { field: { type: 'string' } } },
 });
 
-const marked = (node: unknown): boolean => (node as JsonSchemaInternal).__$repeated === true;
-const markedInPlace = (node: unknown): boolean => (node as JsonSchemaInternal).__$repeatedInPlace === true;
+const marked = (node: unknown): boolean => (node as JsonSchemaInternal).__$repeated !== undefined;
+const markedForAll = (node: unknown): boolean => (node as JsonSchemaInternal).__$repeated === 'all';
 
 // L0 is the leaf, and each level above it reaches the one below through two references.
 const doubling = (levels: number): Record<string, unknown> => {
@@ -38,6 +38,12 @@ const doubling = (levels: number): Record<string, unknown> => {
 };
 
 const aliasItems = () => ({ items: { $ref: '#/definitions/Alias' } });
+
+const resource = (name: string) => ({
+  $id: name,
+  properties: { a: { $dynamicRef: '#node' } },
+  $defs: { node: { $dynamicAnchor: 'node' } },
+});
 
 describe('markRepeatedNodes', () => {
   it('marks only the recursive subschema that two branches reach', () => {
@@ -124,14 +130,14 @@ describe('markRepeatedNodes', () => {
     markRepeatedNodes(recursive, false);
     const value = (recursive.$defs as Record<string, unknown>).Value;
     expect(marked(value)).toBe(true);
-    expect(markedInPlace(value)).toBe(false);
+    expect(markedForAll(value)).toBe(false);
 
     // the doubling levels are reached through `items`, inside a reference cycle
     const levels = doubling(12);
     levels.L0 = { type: ['string', 'array'], items: { $ref: '#/$defs/L12' } };
     const inCycle = compiled({ $ref: '#/$defs/L12', $defs: levels });
     markRepeatedNodes(inCycle, false);
-    expect(markedInPlace((inCycle.$defs as Record<string, unknown>).L0)).toBe(true);
+    expect(markedForAll((inCycle.$defs as Record<string, unknown>).L0)).toBe(true);
   });
 
   it('marks nothing for many references to one definition', () => {
@@ -174,7 +180,33 @@ describe('markRepeatedNodes', () => {
     );
     markRepeatedNodes(root, true);
     const defs = root.definitions as Record<string, unknown>;
-    expect(marked(defs.Alias)).toBe(true);
     expect(marked(defs.Filter)).toBe(true);
+  });
+
+  it('marks for primitives behind the aliases of a legacy draft', () => {
+    const definitions: Record<string, unknown> = { L0: { type: 'string' } };
+    for (let i = 1; i <= 12; i++) {
+      definitions[`A${i}`] = { $ref: `#/definitions/L${i - 1}` };
+      definitions[`L${i}`] = { allOf: [{ $ref: `#/definitions/A${i}` }, { $ref: `#/definitions/A${i}` }] };
+    }
+    const schema = { $schema: 'http://json-schema.org/draft-07/schema#', $ref: '#/definitions/L12', definitions };
+    const root = compiled(schema, { version: 'draft-07' });
+    markRepeatedNodes(root, true);
+    expect(markedForAll((root.definitions as Record<string, unknown>).L0)).toBe(true);
+  });
+
+  // The two references resolve to the anchors of `one` and `two`, and move to the one in the unreferenced `outer`.
+  it('marks an anchor where dynamic references meet at run time', () => {
+    const root = compiled({
+      $id: 'https://example.com/root',
+      allOf: [{ $ref: 'one' }, { $ref: 'two' }],
+      $defs: {
+        outer: { $dynamicAnchor: 'node', allOf: [{ $ref: 'one' }, { $ref: 'two' }] },
+        one: resource('one'),
+        two: resource('two'),
+      },
+    });
+    markRepeatedNodes(root, false);
+    expect(marked((root.$defs as Record<string, unknown>).outer)).toBe(true);
   });
 });
