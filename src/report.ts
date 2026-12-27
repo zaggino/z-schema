@@ -1,7 +1,8 @@
 import type { AsyncTask, TaskProcessFn, TaskResult } from './async-tasks.js';
 import type { ErrorCode, ErrorParam } from './errors.js';
 import type { JsonSchema, JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
-import type { StoredResults } from './validation/result-reuse.js';
+import type { RunOptions, ValidationLimits, ValidationRun } from './validation-run.js';
+import type { BranchVerdicts } from './validation/branch-verdicts.js';
 import type { ValidateCallback, ValidateOptions } from './z-schema-base.js';
 import type { ZSchemaOptions } from './z-schema-options.js';
 
@@ -14,6 +15,7 @@ import { get } from './utils/json.js';
 import { jsonSymbol, schemaSymbol } from './utils/symbols.js';
 import { isAbsoluteUri } from './utils/uri.js';
 import { isObject } from './utils/what-is.js';
+import { newRun, releaseFormats } from './validation-run.js';
 import { resolveMaxDataDepth } from './z-schema-options.js';
 
 /**
@@ -23,28 +25,8 @@ import { resolveMaxDataDepth } from './z-schema-options.js';
  */
 export type DetailMode = 'eager' | 'deferred' | 'validity';
 
-/**
- * State of one data validation, shared by its root report and every sub-report.
- *
- * @internal
- */
-export interface ValidationRun {
-  /**
-   * Error details built so far, or left out for lack of room, in all reports of the validation (those of
-   * combinator branches that are later dropped included).
-   */
-  built: number;
-  /** The most error details the validation may build: `maxErrors` times `ERROR_BUILD_FACTOR`. */
-  limit: number;
-  /** Results of repeated subschemas; created on first use. */
-  results: StoredResults | undefined;
-  /**
-   * Counts every point where a result can depend on the dynamic scope or recursive anchor stacks: resolving a
-   * `$recursiveRef` or `$dynamicRef`, collecting annotations for `unevaluated*`, and reusing a result that depends on
-   * them. A run during which it did not change gives the same result under any stacks.
-   */
-  stackReads: number;
-}
+/** How often a subschema may be checked again for one value before the repeats count towards `maxRepeatedChecks`. */
+const FREE_REPEATS = 16;
 
 /** Stands in for every detail a validity-only report records. */
 const VALIDITY_FAILURE: SchemaErrorDetail = Object.freeze({
@@ -324,13 +306,6 @@ function areParamsSafe(params: ErrorParam[]): boolean {
   return true;
 }
 
-const newRun = (limit: number): ValidationRun => ({
-  built: 0,
-  limit,
-  stackReads: 0,
-  results: undefined,
-});
-
 export class Report {
   asyncTasks: AsyncTask[] = [];
   /**
@@ -352,7 +327,7 @@ export class Report {
    * @internal
    */
   __$unevaluatedInstance: unknown = undefined;
-  __validationResultCache = new Map<unknown, Map<unknown, boolean>>();
+  __validationResultCache: BranchVerdicts = new Map();
   errors: SchemaErrorDetail[] = [];
   json?: unknown;
   path: Array<number | string> = [];
@@ -360,12 +335,20 @@ export class Report {
   rootSchema?: JsonSchemaInternal;
 
   parentReport?: Report;
+  /**
+   * The data path of the value this sub-report was created for; set only with a `customValidator` for a schema with
+   * repeated subschemas.
+   */
+  private baseDataPath: Array<number | string> | undefined = undefined;
+  /** The `childKey` given to `createSubReport`. */
+  private childKey: number | string | undefined = undefined;
   options: ZSchemaOptions;
   validateOptions: ValidateOptions = {};
   /**
    * How `addCustomError` records an error: `'eager'` builds the full detail, `'deferred'` records a cheap
-   * {@link PendingError}, and `'validity'` records one shared placeholder whose details are never adopted. Only
-   * JSON-validation sub-reports leave `'eager'`, through {@link Report.createSubReport}.
+   * {@link PendingError}, and `'validity'` records a placeholder whose details are never adopted: one shared object,
+   * or with a `customValidator` a copy for each error. Only JSON-validation sub-reports leave `'eager'`, through
+   * {@link Report.createSubReport}.
    *
    * @internal
    */
@@ -416,18 +399,53 @@ export class Report {
    *
    * @internal
    */
-  throwDataDepthExceeded(): never {
-    const limit = resolveMaxDataDepth(this.options.maxDataDepth);
+  exceedDataDepth(): never {
+    this.throwLimitExceeded('MAX_DATA_DEPTH_EXCEEDED', resolveMaxDataDepth(this.options.maxDataDepth), false);
+  }
+
+  /**
+   * Takes one level off `dataDepthLeft`, and ends the validation when none is left.
+   *
+   * @internal
+   */
+  enterDataLevel(): void {
+    if (this.dataDepthLeft === 0) {
+      this.exceedDataDepth();
+    }
+    this.dataDepthLeft--;
+  }
+
+  /**
+   * Counts one check of a subschema for a value after `earlier` others, and ends the validation past `maxRepeatedChecks`.
+   * The first repeats are free, because values that repeat a few times each would otherwise add up over large data. The
+   * error has the shape of `exceedDataDepth`.
+   *
+   * @internal
+   */
+  countRepeatedCheck(earlier: number): void {
+    const { run } = this;
+    if (earlier > FREE_REPEATS && ++run.repeatedChecks > run.maxRepeatedChecks) {
+      this.throwLimitExceeded('MAX_REPEATED_CHECKS_EXCEEDED', run.maxRepeatedChecks, true);
+    }
+  }
+
+  /** @param withChildKeys - Whether the data path includes the child that each sub-report was created for. */
+  private throwLimitExceeded(code: ErrorCode, limit: number, withChildKeys: boolean): never {
     let path = this.path.slice();
     let schemaPath = this.schemaPath.slice();
+    let { childKey } = this;
     for (let parent = this.parentReport; parent !== undefined; parent = parent.parentReport) {
+      if (withChildKeys && childKey !== undefined) {
+        path.unshift(childKey);
+      }
+      ({ childKey } = parent);
       path = parent.path.concat(path);
       schemaPath = parent.schemaPath.concat(schemaPath);
     }
     const detail = {
-      code: 'MAX_DATA_DEPTH_EXCEEDED',
+      code,
       params: [limit],
-      message: Errors.MAX_DATA_DEPTH_EXCEEDED.replace('{0}', String(limit)),
+      message: Errors[code].replace('{0}', String(limit)),
       path: this.options.reportPathAsArray === true ? path : pathToString(path),
       schemaPath,
       [jsonSymbol]: this.getJson(),
@@ -436,19 +454,43 @@ export class Report {
   }
 
   /**
-   * Creates a sub-report for a JSON-validation branch. Its errors are only observed through `.errors.length`,
-   * `hasError`, or as `inner` of a parent error, so it records them as `'deferred'` pending errors, or as
-   * `'validity'` placeholders once the parent is validity-only or the validation has built as many error details as
-   * it may. With a `customValidator` set it stays `'eager'`, since the hook may read `report.errors`.
+   * The data path of the value being validated, through all parent reports. `baseDataPath` is set only with a
+   * `customValidator` and shared subschemas, so for other validations the path lacks the index or name of a child of
+   * `contains` or `unevaluated*`.
    *
    * @internal
    */
-  static createSubReport(parent: Report): Report {
+  getFullDataPath(): Array<string | number> {
+    const base = this.baseDataPath ?? this.parentReport?.getFullDataPath();
+    return base === undefined ? this.path.slice() : base.concat(this.path);
+  }
+
+  /**
+   * Creates a sub-report for a JSON-validation branch. Its errors are only observed through `.errors.length`,
+   * `hasError`, or as `inner` of a parent error, so it is `'deferred'`, or `'eager'` with a `customValidator`, which
+   * may read `report.errors`. It is `'validity'` when the parent is, or when the error-detail budget is used up; with a
+   * `customValidator` the budget counts only for a schema with repeated subschemas, as only that mode reuses invalid
+   * results.
+   *
+   * @param childKey - The index or property name of the validated value when `parent.path` stops at its container.
+   * @internal
+   */
+  static createSubReport(parent: Report, childKey?: number | string): Report {
     const report = new Report(parent);
-    if (typeof parent.options.customValidator === 'function') {
-      return report;
+    report.childKey = childKey;
+    const hasHook = typeof parent.options.customValidator === 'function';
+    if (hasHook && parent.run.reuses) {
+      // an async callback of this report runs when the parent's path no longer points here
+      report.baseDataPath = parent.getFullDataPath();
+      if (childKey !== undefined) {
+        report.baseDataPath.push(childKey);
+      }
     }
-    report.detailMode = parent.detailMode === 'validity' || parent.budgetUsed() ? 'validity' : 'deferred';
+    if (parent.detailMode === 'validity' || ((!hasHook || parent.run.reuses) && parent.budgetUsed())) {
+      report.detailMode = 'validity';
+    } else if (!hasHook) {
+      report.detailMode = 'deferred';
+    }
     return report;
   }
 
@@ -456,14 +498,13 @@ export class Report {
    * Starts the data validation once the schema phase is done: sets its limits and gives it a run of its own, so the
    * details the schema phase built and the results it stored do not carry over.
    *
-   * @param maxErrors - The resolved `maxErrors` option.
-   * @param maxDataDepth - The resolved `maxDataDepth` option.
+   * @param limits - The resolved limit options.
    * @internal
    */
-  startDataValidation(maxErrors: number, maxDataDepth: number): void {
-    this.errorLimit = maxErrors;
-    this.dataDepthLeft = maxDataDepth;
-    this.run = newRun(maxErrors * ERROR_BUILD_FACTOR);
+  startDataValidation(limits: ValidationLimits, options: RunOptions): void {
+    this.errorLimit = limits.maxErrors;
+    this.dataDepthLeft = limits.maxDataDepth;
+    this.run = newRun(limits.maxErrors * ERROR_BUILD_FACTOR, limits.maxRepeatedChecks, options);
   }
 
   /**
@@ -474,6 +515,11 @@ export class Report {
    */
   endRun(): void {
     this.run.results = undefined;
+    this.run.anchorTargets = undefined;
+    if (this.run.formats !== undefined) {
+      releaseFormats(this.run.formats);
+      this.run.formats = undefined;
+    }
   }
 
   /**
@@ -515,7 +561,7 @@ export class Report {
       this.__$recursiveAnchorStack = [];
       this.__$dynamicScopeStack = [];
       this.__validationResultCache = new Map();
-      this.run = newRun(Infinity);
+      this.run = newRun(Infinity, Infinity);
     }
   }
 
@@ -757,35 +803,43 @@ export class Report {
 
   /**
    * Records one error in a validity-only report, either a reused invalid result or an error found while validating.
-   * Validity-only details are never adopted, so the shared object is never shown or changed.
+   * Validity-only details are never adopted, so the placeholder never appears in a result.
    *
    * @internal
    */
   addValidityFailure(): void {
-    this.errors.push(VALIDITY_FAILURE);
+    // a customValidator gets this report and may write to its errors, so it gets a copy it can change
+    this.errors.push(
+      typeof this.options.customValidator === 'function'
+        ? {
+            message: VALIDITY_FAILURE.message,
+            code: VALIDITY_FAILURE.code,
+            params: [],
+            path: VALIDITY_FAILURE.path,
+            schemaPath: [],
+          }
+        : VALIDITY_FAILURE
+    );
     this.errorCount++;
   }
 
   /**
-   * The dynamic scope stack, for resolving a `$dynamicRef` or collecting annotations. Counts the read, so a stored
-   * result knows it depends on the stack.
+   * Records that a reference resolved `name`, so a stored result knows which anchors it depends on.
    *
    * @internal
    */
-  readDynamicScope(): JsonSchemaInternal[] {
-    this.run.stackReads++;
-    return this.__$dynamicScopeStack;
-  }
-
-  /**
-   * The recursive anchor stack, for resolving a `$recursiveRef` or collecting annotations. Counts the read, so a
-   * stored result knows it depends on the stack.
-   *
-   * @internal
-   */
-  readRecursiveAnchors(): JsonSchemaInternal[] {
-    this.run.stackReads++;
-    return this.__$recursiveAnchorStack;
+  recordAnchorRead(name: string): void {
+    const { run } = this;
+    if (run.tracksAnchors) {
+      run.anchorReads ??= { names: [], readAt: [], indexes: new Map() };
+      const { names, readAt, indexes } = run.anchorReads;
+      let index = indexes.get(name);
+      if (index === undefined) {
+        index = names.push(name) - 1;
+        indexes.set(name, index);
+      }
+      readAt[index] = ++run.anchorReadCount;
+    }
   }
 
   addCustomError(

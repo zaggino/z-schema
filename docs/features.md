@@ -177,6 +177,16 @@ An exception thrown during validation (for example from a `customValidator`) is 
 
 Error order: in async mode, errors from delayed decisions (including `unevaluatedProperties` keys validated by an async schema) are added after later sibling errors, so the order of `details` can differ from sync mode.
 
+A subschema is shared when many paths of a schema lead to it, or when it is recursive and several branches lead back to it. In a schema with shared subschemas, custom async formats behave as follows:
+
+- A format function is called once per value. If a [`customValidator`](options.md#customvalidator) changes an object or array, the function is called again for it.
+- The validation awaits all results before it reports any.
+- Format errors appear in schema order.
+- With `breakOnFirstError`, formats behind the first error are not called, and the validation does not wait for the others. With a `customValidator`, it waits for those started before the error.
+- A timeout reports only `ASYNC_TIMEOUT`.
+
+With a `customValidator` and custom formats on such a schema, the synchronous custom formats are called in one more pass. The earlier passes give a format function the data before the `customValidator` has changed it, and ignore what the function throws.
+
 The default timeout for async format validation is 2000ms, configurable per instance:
 
 ```javascript

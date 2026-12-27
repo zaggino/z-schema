@@ -4,15 +4,10 @@ import type { BuildState, Check } from './fast-shared.js';
 
 import { Report } from '../report.js';
 import { isUniqueArray } from '../utils/array.js';
+import { resolvedAnchorsSince } from './anchored-outcomes.js';
+import { cacheValidationResult } from './branch-verdicts.js';
 import { ALWAYS_TRUE, deferToInterpreter, expectNumber, pushArrayLevelGuard } from './fast-shared.js';
-import {
-  cacheValidationResult,
-  deferOrRunSync,
-  honouredPrefixItems,
-  shouldSkipValidate,
-  minContainsOf,
-  maxContainsOf,
-} from './shared.js';
+import { deferOrRunSync, honouredPrefixItems, shouldSkipValidate, minContainsOf, maxContainsOf } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // additionalItems
@@ -141,14 +136,12 @@ export function containsValidator(ctx: ZSchemaBase, report: Report, schema: Json
   }
 
   const subReports: Report[] = [];
+  const { anchorReadCount } = report.run;
   if (json.length > 0) {
     // Sub-reports inherit the depth left when they are created, so the level is entered first.
-    if (report.dataDepthLeft === 0) {
-      report.throwDataDepthExceeded();
-    }
-    report.dataDepthLeft--;
+    report.enterDataLevel();
     for (let idx = 0; idx < json.length; idx++) {
-      const subReport = Report.createSubReport(report);
+      const subReport = Report.createSubReport(report, idx);
       subReports.push(subReport);
       ctx._jsonValidate(subReport, containsSchema, json[idx]);
     }
@@ -157,8 +150,9 @@ export function containsValidator(ctx: ZSchemaBase, report: Report, schema: Json
 
   const addContainsErrorIfNeeded = () => {
     let matchingItems = 0;
+    const anchors = resolvedAnchorsSince(report, anchorReadCount);
     for (let i = 0; i < subReports.length; i++) {
-      cacheValidationResult(report, containsSchema, json[i], subReports[i].errors.length === 0);
+      cacheValidationResult(report, containsSchema, json[i], subReports[i].errors.length === 0, anchors);
       if (subReports[i].errors.length === 0) {
         matchingItems += 1;
       }

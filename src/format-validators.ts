@@ -499,6 +499,17 @@ export function isFormatSupported(name: string, customFormats?: Record<string, F
   return typeof lookupFormat(name, customFormats, false) === 'function';
 }
 
+/** Whether one of `names` resolves to a format validator that is not a built-in synchronous one. */
+export function namesCustomFormat(names: string[], options: FormatValidatorsOptions): boolean {
+  for (let i = 0; i < names.length; i++) {
+    const fn = resolveFormatValidator(names[i], options);
+    if (fn !== undefined && !isSyncBuiltInFormatValidator(fn)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function getRegisteredFormats() {
   return sortedKeys(customValidators);
 }

@@ -8,6 +8,9 @@ export const DEFAULT_MAX_RECURSION_DEPTH = 100;
 /** Default for {@link ZSchemaOptions.maxDataDepth}: how deeply the validated data may be nested. */
 export const DEFAULT_MAX_DATA_DEPTH = 500;
 
+/** Default for {@link ZSchemaOptions.maxRepeatedChecks}: how often one validation may check a subschema again. */
+export const DEFAULT_MAX_REPEATED_CHECKS = 100_000;
+
 /** The data-depth counter value that stands for "no limit" (`Infinity`); a small integer. */
 export const NO_DATA_DEPTH_LIMIT = 2 ** 30 - 1;
 

@@ -3,6 +3,7 @@ import type { JsonSchemaInternal } from '../json-schema-versions.js';
 import type { Report } from '../report.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
 import type { BuildState, Check } from './fast-shared.js';
+import type { FormatOutcome, FormatTask } from './settle-formats.js';
 
 import { isSyncBuiltInFormatValidator, resolveFormatValidator } from '../format-validators.js';
 import { decodeBase64, isValidBase64 } from '../utils/base64.js';
@@ -10,6 +11,7 @@ import { compileSchemaRegex } from '../utils/schema-regex.js';
 import { unicodeLength } from '../utils/unicode.js';
 import { whatIs } from '../utils/what-is.js';
 import { ALWAYS_FALSE, disableFastValidator, expectNumber, unsupported } from './fast-shared.js';
+import { knownOutcome, queueUndecided, recordTask } from './settle-formats.js';
 import {
   assertsContent,
   isFormatAssertionVocabEnabled,
@@ -132,6 +134,45 @@ const settleFormatResult = (result: unknown, then: ThenMethod): Promise<unknown>
     then.call(result, resolve, reject);
   }).catch(toFalse);
 
+type CallbackFormat = (value: unknown, callback: (result: unknown) => void) => void;
+
+function addFormatError(report: Report, schema: JsonSchemaInternal, json: unknown): void {
+  report.addError('INVALID_FORMAT', [schema.format!, JSON.stringify(json)], undefined, schema, 'format');
+}
+
+function queueFormatTask(report: Report, schema: JsonSchemaInternal, json: unknown, task: FormatTask): void {
+  report.addAsyncTaskWithPath(task, [], (result) => {
+    if (result !== true) {
+      addFormatError(report, schema, json);
+    }
+  });
+}
+
+function applyFormatOutcome(report: Report, schema: JsonSchemaInternal, json: unknown, outcome: FormatOutcome): void {
+  switch (outcome.kind) {
+    case 'settled': {
+      if (!outcome.valid) {
+        addFormatError(report, schema, json);
+      }
+      break;
+    }
+    case 'thrown': {
+      throw outcome.error;
+    }
+    case 'waiting': {
+      queueUndecided(report);
+      break;
+    }
+    case 'shared': {
+      queueFormatTask(report, schema, json, outcome.task);
+      break;
+    }
+    default: {
+      outcome satisfies never;
+    }
+  }
+}
+
 /** Marker returned by `decideFormat`: the format is asserted, unknown, and that is an error. */
 const UNKNOWN_FORMAT_FAILS = Symbol('unknownFormatFails');
 
@@ -204,37 +245,37 @@ export function formatValidator(ctx: ZSchemaBase, report: Report, schema: JsonSc
   ) {
     return;
   }
+  const known = knownOutcome(report.run, formatValidatorFn, json);
+  if (known !== undefined) {
+    applyFormatOutcome(report, schema, json, known);
+    return;
+  }
+  let task: FormatTask;
   if (formatValidatorFn.length === 2) {
     // callback-based async
-    report.addAsyncTaskWithPath(formatValidatorFn, [json], (result) => {
-      if (result !== true) {
-        report.addError('INVALID_FORMAT', [schema.format!, JSON.stringify(json)], undefined, schema, 'format');
-      }
-    });
+    const format = formatValidatorFn as CallbackFormat;
+    task = (done) => {
+      format(json, done);
+    };
   } else {
-    const result = formatValidatorFn.call(ctx, json);
+    const result: unknown = formatValidatorFn.call(ctx, json);
     const then = thenMethodOf(result);
-    if (then !== undefined) {
-      // Subscribe now: if the task never runs (early finish), a rejected promise or thenable
-      // must not surface as an unhandled rejection.
-      const settled = settleFormatResult(result, then);
-      report.addAsyncTaskWithPath(
-        (callback: (result: unknown) => void) => {
-          // settled never rejects; void marks it as intentionally not awaited
-          void settled.then(callback);
-        },
-        [],
-        (resolvedResult) => {
-          if (resolvedResult !== true) {
-            report.addError('INVALID_FORMAT', [schema.format!, JSON.stringify(json)], undefined, schema, 'format');
-          }
-        }
-      );
-    } else if (!result) {
+    if (then === undefined) {
       // sync
-      report.addError('INVALID_FORMAT', [schema.format!, JSON.stringify(json)], undefined, schema, 'format');
+      if (!result) {
+        addFormatError(report, schema, json);
+      }
+      return;
     }
+    // Subscribe now: if the task never runs (early finish), a rejected promise or thenable
+    // must not surface as an unhandled rejection.
+    const settled = settleFormatResult(result, then);
+    task = (done) => {
+      // settled never rejects; void marks it as intentionally not awaited
+      void settled.then(done);
+    };
   }
+  applyFormatOutcome(report, schema, json, recordTask(report.run, formatValidatorFn, json, task));
 }
 
 export function compileFormat(state: BuildState, node: JsonSchemaInternal, checks: Check[]): void {

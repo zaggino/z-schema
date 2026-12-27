@@ -2,7 +2,7 @@ import type { JsonSchemaInternal } from './json-schema-versions.js';
 
 import { AT_DATA, AT_MAP, AT_SCHEMA, walkPosition } from './json-schema.js';
 import { isObject } from './utils/what-is.js';
-import { getDynamicRefAnchorName, walkLegacyRef } from './validation/ref.js';
+import { getDynamicRefAnchorName, RECURSIVE_ANCHOR, walkLegacyRef } from './validation/ref.js';
 
 /**
  * Marks the subschemas of a compiled schema where reusing a result within one validation can pay off.
@@ -40,9 +40,6 @@ interface Graph {
 
 // The root is the first node that is visited.
 const ROOT = 0;
-
-// `$recursiveAnchor` has no name of its own, and a `$dynamicAnchor` cannot be empty.
-const RECURSIVE_ANCHOR = '';
 
 const IN_PLACE_KEYWORDS: ReadonlySet<string> = new Set([
   'allOf',
@@ -334,10 +331,28 @@ function mergePoints(edges: number[][], isStart: (node: number) => boolean): boo
   return degree.map((count, i) => cycleDegree[i] >= 2 || (shared && count >= 2));
 }
 
-function mark(node: JsonSchemaInternal, reuse: JsonSchemaInternal['__$repeated']): void {
+function mark(root: JsonSchemaInternal, node: JsonSchemaInternal, reuse: JsonSchemaInternal['__$repeated']): void {
+  if (reuse === undefined) {
+    return;
+  }
+  root.__$hasRepeated = true;
   // a node can belong to several roots: keep the wider mark
-  if (reuse !== undefined && node.__$repeated !== 'all') {
+  if (node.__$repeated !== 'all') {
     node.__$repeated = reuse;
+  }
+}
+
+function collectFormats(root: JsonSchemaInternal, nodes: JsonSchemaInternal[]): void {
+  let formats: Set<string> | undefined;
+  for (let i = 0; i < nodes.length; i++) {
+    const format: unknown = nodes[i].format;
+    if (typeof format === 'string') {
+      formats ??= new Set();
+      formats.add(format);
+    }
+  }
+  if (formats !== undefined) {
+    root.__$formats = Array.from(formats);
   }
 }
 
@@ -356,7 +371,11 @@ export function markRepeatedNodes(root: JsonSchemaInternal | boolean, legacyRefs
   if (graph.movable) {
     graph = collectGraph(root, legacyRefs, true);
   }
-  const { nodes, edges, inPlaceEdges, entered, hubs } = graph;
+  const { nodes, edges, inPlaceEdges, entered, hubs, movable } = graph;
+  if (movable) {
+    root.__$movable = true;
+  }
+  collectFormats(root, nodes);
   const repeated = mergePoints(edges, (node) => node === ROOT);
   const inPlace = mergePoints(inPlaceEdges, (node) => entered[node]);
   const reuseOf = (id: number): JsonSchemaInternal['__$repeated'] => {
@@ -366,13 +385,13 @@ export function markRepeatedNodes(root: JsonSchemaInternal | boolean, legacyRefs
     return repeated[id] ? 'objects' : undefined;
   };
   for (let i = 0; i < nodes.length; i++) {
-    mark(nodes[i], reuseOf(i));
+    mark(root, nodes[i], reuseOf(i));
   }
   // paths that meet at a placeholder meet at each of its anchors
   for (const hub of hubs.values()) {
     const targets = edges[hub];
     for (let i = 0; i < targets.length; i++) {
-      mark(nodes[targets[i]], reuseOf(hub));
+      mark(root, nodes[targets[i]], reuseOf(hub));
     }
   }
 }

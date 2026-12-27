@@ -43,6 +43,7 @@ src/                  # Library source (TypeScript, ESM)
   errors.ts           # Error codes (Errors enum) and ValidateError class
   format-validators.ts# Built-in & custom format validators
   report.ts           # Validation report (error accumulation, SchemaErrorDetail)
+  validation-run.ts   # State of one data validation, shared by a report and its sub-reports (ValidationRun, limits, pass)
   async-tasks.ts      # Async task scheduler (drainTasks) used by Report
   json-schema.ts      # Shared/common JSON Schema definitions + helpers, cloneInputSchema (the clone taken of a caller's schema)
   json-schema-versions.ts # Draft-specific schema unions and version mappings
@@ -57,9 +58,13 @@ src/                  # Library source (TypeScript, ESM)
     array.ts          # items, prefixItems, contains, min/maxItems, uniqueItems validators
     object.ts         # properties, patternProperties, additionalProperties, required, etc.
     combinators.ts    # allOf, anyOf, oneOf, not, if/then/else validators
-    unevaluated.ts    # unevaluatedItems/unevaluatedProperties validators and evaluated-annotation collection (collectEvaluated)
+    unevaluated.ts    # unevaluatedItems/unevaluatedProperties validators and their fast-validator compilers
+    collect-evaluated.ts # The interpreter's collection of evaluated properties and items (collectEvaluated)
+    anchored-outcomes.ts # Outcomes kept with the anchors they depend on: recording, lookup and the bounded lists
+    branch-verdicts.ts # Which anyOf/oneOf/if/contains branches passed for a value, kept for the collection of evaluated properties and items
     ref.ts            # $dynamicRef/$recursiveRef resolution helpers, legacy $ref chain walker (walkLegacyRef)
-    result-reuse.ts   # Reuse of results for repeated subschemas: memo entry, lookup and store helpers
+    result-reuse.ts   # Reuse of results for repeated subschemas: memo entry, lookup and store helpers, and the maxRepeatedChecks count
+    settle-formats.ts # Passes that settle async formats before the final validation of a schema with repeated subschemas
   utils/              # Pure utility functions
     array.ts          # Array helpers: isUniqueArray (pairwise loop and per-item keys), difference
     clone.ts          # Deep/shallow clone
@@ -78,7 +83,7 @@ src/                  # Library source (TypeScript, ESM)
 test/
   spec/               # Test files (*.spec.ts, *.node-spec.ts, *.browser-spec.ts)
   fixtures/           # Test fixture data (sample schemas and JSON)
-  lib/                # Test helpers (create-manifest.ts, deferred-errors.ts, json-schema-test-suite.ts, object-helpers.ts, prototype-guard.ts, read-public-json.ts, unique-array-cases.ts, validate-results.ts)
+  lib/                # Test helpers (create-manifest.ts, deferred-errors.ts, json-schema-test-suite.ts, object-helpers.ts, prototype-guard.ts, read-public-json.ts, shared-schema-shapes.ts, unique-array-cases.ts, validate-results.ts)
   public/             # Browser test assets (served by Vitest browser)
   ZSchemaTestSuite/   # Legacy z-schema-specific test suite (JS files)
 json-schema-spec/     # Git submodule — official JSON Schema specifications

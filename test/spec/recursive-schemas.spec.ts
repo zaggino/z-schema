@@ -109,6 +109,19 @@ const customValidatorCalls = (depth: number) => {
   return calls;
 };
 
+const invalidDataCalls = (depth: number) => {
+  let calls = 0;
+  const validator = ZSchema.create({
+    safe: true,
+    maxErrors: 1,
+    customValidator: () => {
+      calls++;
+    },
+  });
+  expect(validator.validate(nest(depth, invalidTerm), filterSchema('anyOf')).valid).toBe(false);
+  return calls;
+};
+
 const draft07CustomValidatorCalls = (data: unknown, schema: object) => {
   let calls = 0;
   const validator = ZSchema.create({
@@ -235,8 +248,8 @@ const META_URI = 'http://localhost:1234/recursive-schemas-meta.json';
 const KEYWORDS = ['anyOf', 'oneOf'] as const;
 const CODES = { anyOf: 'ANY_OF_MISSING', oneOf: 'ONE_OF_MISSING' } as const;
 const SLOW = 60_000;
-// Counted without any reuse: a custom validator is called for every value at every subschema that applies to it.
-const CALLS = { empty: 9, recursive: 270 };
+// A custom validator is called once per subschema and data location where many paths meet.
+const CALLS = { empty: 9, recursive: 103 };
 
 // A small maxErrors keeps the invalid runs short: the tests count calls, not the default budget.
 const describeChildWorkDone = (extra: ZSchemaOptions = {}) => {
@@ -503,12 +516,19 @@ describe('recursive schemas with repeated subschemas', () => {
     expect(result.err?.truncated).toBeUndefined();
   });
 
-  // With a custom validator nothing is reused: Group and Negation both validate the filters of each level, so the
-  // calls each extra level adds keep growing, where reuse would keep that step constant.
-  it('calls a custom validator for every value under every branch', () => {
+  // Group and Negation both validate the filters of each level
+  it('calls a custom validator a constant number of times more for each level of nesting', () => {
     const [d4, d5, d6] = [customValidatorCalls(4), customValidatorCalls(5), customValidatorCalls(6)];
 
-    expect(d6 - d5).toBe(2 * (d5 - d4));
+    expect(d5).toBeGreaterThan(d4);
+    expect(d6 - d5).toBe(d5 - d4);
+  });
+
+  it('calls a custom validator a constant number of times more for each level of invalid data', () => {
+    const [d8, d9, d10] = [invalidDataCalls(8), invalidDataCalls(9), invalidDataCalls(10)];
+
+    expect(d9).toBeGreaterThan(d8);
+    expect(d10 - d9).toBe(d9 - d8);
   });
 
   it('reuses the result for an object that two siblings share on the cached path', () => {

@@ -49,6 +49,7 @@ const validator = ZSchema.create({
   maxRecursionDepth: 100, // max depth for internal traversal (prevents stack overflow on deep schemas/data)
   maxDataDepth: 500, // max nesting depth of the validated data; Infinity = no limit (default: 500)
   sizeLimitsFirst: true, // a value over maxLength / maxItems / maxProperties skips the other content checks of that schema node (default: true)
+  maxRepeatedChecks: 100000, // max times a shared subschema is checked again for the same value; Infinity = no limit (default: 100000)
   maxErrors: 1000, // max error details reported per validate() call, counting nested `inner` details; Infinity = no limit (default: 1000)
 });
 ```
@@ -232,6 +233,7 @@ Common error codes (defined in `src/errors.ts`):
 | `ARRAY_UNEVALUATED_ITEMS`          | Unevaluated items not allowed (draft-2019-09+)    |
 | `OBJECT_UNEVALUATED_PROPERTIES`    | Unevaluated property not allowed (draft-2019-09+) |
 | `MAX_DATA_DEPTH_EXCEEDED`          | Data nested deeper than `maxDataDepth`            |
+| `MAX_REPEATED_CHECKS_EXCEEDED`     | Repeated checks exceed `maxRepeatedChecks`        |
 
 ### Filtering Errors
 

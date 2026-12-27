@@ -124,10 +124,14 @@ function holdsUnresolvedRef(
 }
 
 /**
- * Every option, required: a new `ZSchemaOptions` key does not compile until {@link snapshotOptions}
- * lists it. {@link sameOptions} must compare the same keys (a spec iterates the snapshot's keys to check).
+ * Every option that a cached entry depends on, required: a new `ZSchemaOptions` key does not compile until
+ * {@link snapshotOptions} lists it or it is excluded here. {@link sameOptions} must compare the same keys (a spec
+ * iterates the snapshot's keys to check). `maxRepeatedChecks` is excluded: only the interpreter reads it, on every
+ * call.
  */
-type OptionsSnapshot = { [K in keyof Required<ZSchemaOptions>]: ZSchemaOptions[K] };
+type OptionsSnapshot = {
+  [K in Exclude<keyof Required<ZSchemaOptions>, 'maxRepeatedChecks'>]: ZSchemaOptions[K];
+};
 
 function snapshotOptions(o: ZSchemaOptions): OptionsSnapshot {
   const { customFormats } = o;

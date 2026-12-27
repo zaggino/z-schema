@@ -20,4 +20,14 @@ describe('Option breakOnFirstError tests', () => {
     expect(result.valid).toBe(false);
     expect(result.err!.details!.length).toBe(2); // Both maximum and minimum errors
   });
+
+  it('stops an allOf at a schema that is false when its error is excluded', () => {
+    const validator = ZSchema.create({ breakOnFirstError: true, safe: true });
+    const { valid } = validator.validate(
+      1,
+      { allOf: [false as never, { type: 'string' }] },
+      { excludeErrors: ['SCHEMA_IS_FALSE'] }
+    );
+    expect(valid).toBe(true);
+  });
 });

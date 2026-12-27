@@ -10,7 +10,7 @@ import { deferToTimer } from './async-tasks.js';
 import { CompiledSchemaCache, hasUnresolvedRef } from './compiled-schema-cache.js';
 import { getValidateError, toValidateError, ValidateError } from './errors.js';
 import { buildFastValidator, isFastValidatorDisabled } from './fast-validator.js';
-import { getSupportedFormats } from './format-validators.js';
+import { getSupportedFormats, namesCustomFormat } from './format-validators.js';
 import { VERSION_SCHEMA_URL_MAPPING } from './json-schema-versions.js';
 import { AT_DATA, AT_SCHEMA, childPosition, cloneInputSchema, isInternalKey } from './json-schema.js';
 import { validate as validateJson } from './json-validation.js';
@@ -24,8 +24,15 @@ import { sortedKeys } from './utils/json.js';
 import { copyProp } from './utils/properties.js';
 import { getRemotePath } from './utils/uri.js';
 import { isObject, whatIs } from './utils/what-is.js';
+import { validateSettlingFormats } from './validation/settle-formats.js';
 import { isModernDraft } from './validation/shared.js';
-import { defaultOptions, normalizeOptions, resolveMaxDataDepth, resolveMaxErrors } from './z-schema-options.js';
+import {
+  defaultOptions,
+  normalizeOptions,
+  resolveMaxDataDepth,
+  resolveMaxErrors,
+  resolveMaxRepeatedChecks,
+} from './z-schema-options.js';
 
 export interface ValidateOptions {
   schemaPath?: string;
@@ -228,16 +235,7 @@ export class ZSchemaBase {
     }
 
     if (!foundError) {
-      // Schema compilation and schema validation above are not limited; the data validation is.
-      // The option is read again on every call because options can be changed on a live validator, and an
-      // unresolved value (`undefined`, `NaN`) would mean no limit. The root report holds no errors at this
-      // point (data validation runs only when the schema phase found none), which is what `errorCount` relies on.
-      report.startDataValidation(
-        resolveMaxErrors(this.options.maxErrors),
-        resolveMaxDataDepth(this.options.maxDataDepth)
-      );
-      markRepeatedNodes(_schema, !isModernDraft(this.options.version));
-      validateJson(this, report, _schema, json);
+      this._validateData(report, _schema, json);
       if (!callback) {
         // With a callback, `processAsyncTasks` ends the run once the tasks have settled. A throw needs no release:
         // the report is not reachable from what is thrown.
@@ -262,6 +260,31 @@ export class ZSchemaBase {
       });
     }
     return true;
+  }
+
+  /**
+   * Runs the data phase of `_runValidate`. A method of its own, because as part of that function it made every failing
+   * validation 1 to 2 microseconds slower.
+   */
+  private _validateData(report: Report, _schema: JsonSchemaInternal, json: unknown): void {
+    // Schema compilation and schema validation above are not limited; the data validation is.
+    // The option is read again on every call because options can be changed on a live validator, and an
+    // unresolved value (`undefined`, `NaN`) would mean no limit. The root report holds no errors at this
+    // point (data validation runs only when the schema phase found none), which is what `errorCount` relies on.
+    const limits = {
+      maxErrors: resolveMaxErrors(this.options.maxErrors),
+      maxDataDepth: resolveMaxDataDepth(this.options.maxDataDepth),
+      maxRepeatedChecks: resolveMaxRepeatedChecks(this.options.maxRepeatedChecks),
+    };
+    markRepeatedNodes(_schema, !isModernDraft(this.options.version));
+    const reuses = _schema.__$hasRepeated === true;
+    const formats = reuses && this.options.formatAssertions !== false ? _schema.__$formats : undefined;
+    if (formats !== undefined && namesCustomFormat(formats, this.options)) {
+      validateSettlingFormats(this, report, _schema, json, limits);
+    } else {
+      report.startDataValidation(limits, { reuses, movable: _schema.__$movable === true });
+      validateJson(this, report, _schema, json);
+    }
   }
 
   _validateSchema(schemaOrArr: JsonSchema | JsonSchema[]): true {

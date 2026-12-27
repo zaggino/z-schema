@@ -96,6 +96,22 @@ The `JsonSchemaVersion` union type now includes `'draft2019-09'` and `'draft2020
 
 A schema whose `$ref` names a file outside its own directory (for example `../common/defs.json`) needs `--refRoot <dir>`, where `<dir>` is a directory that contains both the schema and the referenced file. The error message names the option.
 
+#### maxRepeatedChecks and customValidator: repeated subschemas in 12.10.0
+
+With default options, one `validate()` call checks a shared subschema again for the same value at most 100000 times, not counting the first 16 repeats of each value. A shared subschema is one that many paths of a schema lead to, or a recursive one with several branches back to it. A validation that needs more ends with `MAX_REPEATED_CHECKS_EXCEEDED`. Set `maxRepeatedChecks` higher, or to `Infinity`, to change that:
+
+```typescript
+const validator = ZSchema.create({ maxRepeatedChecks: Infinity });
+```
+
+A `customValidator` runs once per shared subschema and data location, not once per path, because the validation reuses the earlier result. It runs again only where that result cannot be reused. A validator that counts its calls, or that changes the schema, sees the difference. No option runs it once per path.
+
+See [options.md#maxrepeatedchecks](options.md#maxrepeatedchecks) and [options.md#customvalidator](options.md#customvalidator) for details.
+
+#### unevaluatedProperties and unevaluatedItems behind `$dynamicRef` and `$recursiveRef` in 12.10.0
+
+The keywords now count the properties and items that the reference's actual target evaluates. Before, they could look at another target than validation did, so a schema that combines them with a `$dynamicRef` or `$recursiveRef` may accept data that it rejected before, or the other way round.
+
 #### maxDataDepth: data nested deeper than 500 levels is invalid by default
 
 With default options, data nested deeper than 500 levels is reported as invalid with `MAX_DATA_DEPTH_EXCEEDED`. Set `maxDataDepth` higher, or to `Infinity`, to change that:

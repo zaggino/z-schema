@@ -347,6 +347,8 @@ export const cases: BenchCase[] = [
     expectValid: false,
   },
   { name: 'schema-object-validate', mode: 'schema-object', schema: flatSchema, data: flatValid },
+  // oxlint-disable-next-line no-empty-function -- the case measures what having a hook costs
+  { name: 'custom-validator', options: { customValidator: () => {} }, schema: flatSchema, data: flatValid },
   {
     // $dynamicRef has no fast-path support, so compile() keeps the interpreter for this schema.
     name: 'fast-path-fallback-flat',

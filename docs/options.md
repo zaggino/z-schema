@@ -56,7 +56,7 @@ const validator = ZSchema.create({
 
 ## asyncTimeout
 
-Defines a total time limit in milliseconds for all async work in one validation (such as async format validators, including those inside applicators like `anyOf` or `if`) before validation fails with an `ASYNC_TIMEOUT` error. In the `ASYNC_TIMEOUT` message, `{0}` is the number of pending top-level tasks.
+Defines a total time limit in milliseconds for all async work in one validation (such as async format validators, including those inside applicators like `anyOf` or `if`) before validation fails with an `ASYNC_TIMEOUT` error. In the `ASYNC_TIMEOUT` message, `{0}` is the number of pending top-level tasks. The async formats of a schema with shared subschemas count as one task.
 
 Values are clamped to the range `[0, 60 000]` during option normalization to prevent resource exhaustion (CWE-400). Any value above `60 000` is silently reduced to `60 000`.
 
@@ -380,11 +380,11 @@ const validator = ZSchema.create({
 
 ## customValidator
 
-Register a function that is called on every sub-schema during validation. Use this for custom cross-field validation logic that cannot be expressed in standard JSON Schema.
+Register a function that is called for the subschemas that validation applies to a value. Use this for custom cross-field validation logic that cannot be expressed in standard JSON Schema.
 
 In async mode, it runs after the node's async results are in (including the async results of `unevaluatedProperties`/`unevaluatedItems` schemas of that node). With `breakOnFirstError`, a hook deferred behind pending async work may not run once an error has already stopped the validation.
 
-> **Performance:** The custom validator function is invoked for **every** sub-schema during JSON validation. Keep the function fast and avoid expensive operations (network calls, heavy computation) inside it. For field-level checks, prefer [custom formats](features.md#register-a-custom-format) which only run when the `format` keyword is present.
+> **Performance:** The custom validator function runs for every subschema applied to a value during JSON validation, except where an earlier result is reused (see below). Keep the function fast and avoid expensive operations (network calls, heavy computation) inside it. For field-level checks, prefer [custom formats](features.md#register-a-custom-format) which only run when the `format` keyword is present.
 
 > Consider using [custom formats](features.md#register-a-custom-format) before using this option.
 
@@ -451,7 +451,12 @@ What to rely on:
 
 - **Custom validators are only guaranteed to have run when the validation finished without errors.** When a validation ends with errors, a custom validator may or may not have run for a given value, and a change it already made stays. Use the changed value only after a successful validation.
 - A custom validator runs after the keywords of its schema and after the items and properties of the value have been validated. A change is not validated again: in the example, `maxLength` is checked against the string as it was passed in.
-- It is called for every sub-schema that is applied to a value, including the branches of `anyOf`, `oneOf`, `not` and `if` that turn out not to match.
+- It is called for the subschemas that are applied to a value, including the branches of `anyOf`, `oneOf`, `not` and `if` that turn out not to match.
+- A subschema is shared when many paths of a schema lead to it, or when it is recursive and several branches lead back to it. A custom validator runs once per shared subschema and data location, not once per path. It can run again for the same location when the earlier result cannot be reused, for example when the errors of a failed value have to be built again, or when the function queues async tasks of its own.
+- If a custom validator changes a value, an earlier result for that value stands.
+- Changing the schema from a custom validator is not supported for shared subschemas.
+- Once a validation has used up its error-detail budget (see [`maxErrors`](#maxerrors)), `report.errors` of a branch can hold placeholder entries with the code `JSON_OBJECT_VALIDATION_FAILED`.
+- When a schema has shared subschemas and names a custom format, a custom validator runs after the async formats have settled. The synchronous custom formats are then called in one more pass.
 - It is also called while the schema itself is validated: `schema` is then a node of the meta-schema and `json` a part of your schema. Key the change on a keyword of your own (`trim` in the example), so that it only applies to your data.
 
 Testing it:
@@ -542,6 +547,37 @@ try {
   //    params: [50],
   //    message: 'Data is nested deeper than the maxDataDepth limit (50).',
   //    path: '#/a/a/a/…' }]
+}
+```
+
+## maxRepeatedChecks
+
+How often one `validate()` call may check a subschema again for a value it has already checked it against. It applies to the subschemas that many paths of a schema lead to, and to recursive ones with several branches back to them. A validation reuses their results, and this limit counts the checks for which an earlier result cannot be reused, for example because a `$dynamicRef` leads to another target on every path, or because of an async format that only a `customValidator`'s errors lead to. Other schemas are not affected.
+
+These do not count:
+
+- a reused result
+- the first 16 repeats of a subschema for one value, so that values that repeat a few times each do not add up over large data
+- a repeat that fails and reports its errors, because [`maxErrors`](#maxerrors) limits those. With `maxErrors: Infinity` it counts, also in an `anyOf` or `oneOf` branch whose errors are dropped because another branch passes. Large valid data can then reach the limit, so raise `maxRepeatedChecks` together with `maxErrors`.
+
+With a [`customValidator`](#customvalidator), a value means a value at its data location.
+
+Past the limit the validation ends with a `ValidateError` whose `details` has one entry: code `MAX_REPEATED_CHECKS_EXCEEDED`, `params: [limit]`, and the data and schema paths of the check that passed the limit. Errors found before are not included. With `safe: true` the result is `{ valid: false, err }`; in async mode it is delivered the same way as other errors. `excludeErrors` does not suppress it.
+
+`Infinity` turns the limit off. `0` allows only the free repeats, a negative number means `0`, fractions are rounded down, and non-numbers fall back to the default. The limit applies to data validation only, not to schema compilation or schema validation. A `customValidator` that calls the public `validate()` starts a new count for that call. A validation that waits for async formats checks a schema with shared subschemas in several passes, and the count covers all of them.
+
+Default: `100000`
+
+```javascript
+const validator = ZSchema.create({
+  maxRepeatedChecks: 500_000,
+});
+
+try {
+  validator.validate(data, schema);
+} catch (err) {
+  console.log(err.details[0].code); // 'MAX_REPEATED_CHECKS_EXCEEDED' when the limit is reached
+  console.log(err.details[0].params); // [500000]
 }
 ```
 
