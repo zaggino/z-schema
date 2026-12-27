@@ -43,12 +43,12 @@ Line coverage status: **high**
 | src/validation/fast-shared.ts     |     83% |         85% |       100% |      67% |
 | src/validation/numeric.ts         |     94% |         95% |       100% |      95% |
 | src/validation/object.ts          |     97% |         97% |       100% |      96% |
-| src/validation/ref.ts             |     95% |         95% |       100% |      90% |
+| src/validation/ref.ts             |     95% |         95% |       100% |      92% |
 | src/validation/result-reuse.ts    |     99% |         99% |       100% |      98% |
-| src/validation/settle-formats.ts  |     97% |         97% |       100% |      99% |
+| src/validation/settle-formats.ts  |     98% |         98% |       100% |      99% |
 | src/validation/shared.ts          |     97% |         97% |       100% |      95% |
 | src/validation/size-limits.ts     |    100% |        100% |       100% |     100% |
-| src/validation/string.ts          |     91% |         92% |       100% |      90% |
+| src/validation/string.ts          |     92% |         92% |       100% |      92% |
 | src/validation/type.ts            |     98% |         98% |       100% |      95% |
 | src/validation/unevaluated.ts     |     93% |         93% |        94% |      91% |
 | src/z-schema-base.ts              |     99% |         99% |       100% |      94% |
@@ -56,4 +56,4 @@ Line coverage status: **high**
 | src/z-schema-reader.ts            |    100% |        100% |       100% |     100% |
 | src/z-schema-versions.ts          |    100% |        100% |       100% |      75% |
 | src/z-schema.ts                   |     93% |         93% |        97% |      94% |
-| **Total**                         | **95%** |     **95%** |    **96%** |  **93%** |
+| **Total**                         | **95%** |     **95%** |    **97%** |  **93%** |
