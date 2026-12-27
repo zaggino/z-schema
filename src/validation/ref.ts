@@ -169,16 +169,16 @@ export const MAX_KEPT = 8;
 
 /**
  * Appends `entry` to `list`, oldest first. It replaces the newest entry with the same conditions, else the oldest one is
- * dropped when the list holds `MAX_KEPT`.
+ * dropped when the list holds `most` entries.
  */
-export function keepNewest<T>(list: T[], entry: T, same: (a: T, b: T) => boolean): void {
+export function keepNewest<T>(list: T[], entry: T, same: (a: T, b: T) => boolean, most = MAX_KEPT): void {
   let index = list.length - 1;
   while (index >= 0 && !same(list[index], entry)) {
     index--;
   }
   if (index >= 0) {
     list.splice(index, 1);
-  } else if (list.length === MAX_KEPT) {
+  } else if (list.length >= most) {
     list.shift();
   }
   list.push(entry);

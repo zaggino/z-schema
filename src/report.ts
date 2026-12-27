@@ -15,7 +15,7 @@ import { get } from './utils/json.js';
 import { jsonSymbol, schemaSymbol } from './utils/symbols.js';
 import { isAbsoluteUri } from './utils/uri.js';
 import { isObject } from './utils/what-is.js';
-import { newRun } from './validation-run.js';
+import { newRun, releaseFormats } from './validation-run.js';
 import { resolveMaxDataDepth } from './z-schema-options.js';
 
 /**
@@ -514,7 +514,10 @@ export class Report {
   endRun(): void {
     this.run.results = undefined;
     this.run.anchorTargets = undefined;
-    this.run.formats = undefined;
+    if (this.run.formats !== undefined) {
+      releaseFormats(this.run.formats);
+      this.run.formats = undefined;
+    }
   }
 
   /**

@@ -5,12 +5,16 @@ import type { ValidationLimits, ValidationPass, ValidationRun } from '../validat
 import type { ZSchemaBase } from '../z-schema-base.js';
 
 import { Report } from '../report.js';
+import { releaseFormats } from '../validation-run.js';
 
 /** Starts or joins one call of an async format and passes on its result. */
 export type FormatTask = (done: (result: unknown) => void) => void;
 
-/** The most trials of one validation. A schema needs about one for each level of nested async conditions. */
-const MAX_ROUNDS = 1000;
+/**
+ * The most trials of one validation. A schema needs about one for each level of nested async conditions, and each trial
+ * goes through all of the data again.
+ */
+const MAX_ROUNDS = 32;
 
 /**
  * Stands for a format that a trial has no answer for. It never runs: the report of a trial is not drained, and the real
@@ -189,6 +193,28 @@ function onceTask(task: FormatTask): FormatTask {
 }
 
 /**
+ * Lets the rest of the final pass share the task of `entry`. Once it has answered, the answer is the outcome, for the
+ * checks that run after the format tasks.
+ */
+function shareTask({ byValue, json, since, task }: PendingFormat): FormatTask {
+  const shared: FormatOutcome = {
+    kind: 'shared',
+    since,
+    task: onceTask((done) => {
+      task((result) => {
+        // another outcome has taken its place when it has answered before, or the value has changed since
+        if (byValue.get(json) === shared) {
+          byValue.set(json, { kind: 'settled', valid: result === true, since });
+        }
+        done(result);
+      });
+    }),
+  };
+  byValue.set(json, shared);
+  return shared.task;
+}
+
+/**
  * Takes a call of an async format that has no known outcome. Returns the task that the caller has to queue, or
  * `undefined` when the pass has taken it, to settle it before the next round.
  */
@@ -217,9 +243,7 @@ export function recordTask(
     formats.pending.push({ byValue, json, since, task });
     return undefined;
   }
-  const shared = onceTask(task);
-  byValue.set(json, { kind: 'shared', task: shared, since });
-  return shared;
+  return shareTask({ byValue, json, since, task });
 }
 
 /**
@@ -316,6 +340,8 @@ export function validateSettlingFormats(
       failure = { error };
     }
     ({ repeatedChecks } = trial.run);
+    // the outcomes are for the next pass
+    trial.run.formats = undefined;
     trial.endRun();
     if (failure !== undefined && repeatedChecks > limits.maxRepeatedChecks) {
       // the limit holds for all passes together
@@ -330,6 +356,8 @@ export function validateSettlingFormats(
     report.errorCount += trial.errorCount;
     report.truncations += trial.truncations;
     report.commonErrorMessage = trial.commonErrorMessage;
+    // the errors keep their report, and its tasks lead here
+    releaseFormats(formats);
   };
 
   const runFinal = (round: number): void => {
@@ -369,10 +397,9 @@ export function validateSettlingFormats(
         );
         return;
       }
-      // past the bound, as with data that gives a new value on every read, the final pass queues what is pending
+      // past the bound, the final pass queues what is pending
       for (let i = 0; i < pending.length; i++) {
-        const { byValue, json: value, since, task } = pending[i];
-        byValue.set(value, { kind: 'shared', task: onceTask(task), since });
+        shareTask(pending[i]);
       }
       runFinal(round);
     } else if (hasHook) {

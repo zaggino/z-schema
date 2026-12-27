@@ -586,4 +586,76 @@ describe('async formats in shared definitions', () => {
     expect(first.valid).toBe(false);
     expect(second.valid).toBe(true);
   });
+
+  // each resource gives the one branch another target; `doubled` adds definitions that many paths reach
+  it.each([
+    { doubled: false, trimmed: false },
+    { doubled: true, trimmed: false },
+    { doubled: true, trimmed: true },
+  ])('counts the keys of a branch that leads to twelve targets, %o', async ({ doubled, trimmed }) => {
+    const { calls, validator } = setup(trimmed ? { customValidator: trimHook } : {}, (value) =>
+      Promise.resolve(value === 'x')
+    );
+    const { $defs: shared, top: sharedTop } = manyPaths({ type: 'object' });
+    const resources: Record<string, JsonSchema> = {
+      generic: {
+        $id: 'http://e/generic',
+        $defs: { base: { $dynamicAnchor: 'T' } },
+        anyOf: [{ properties: { name: { format: 'later' } }, $dynamicRef: '#T' }],
+      },
+    };
+    const allOf: JsonSchema[] = [{ title: 'trim' }];
+    const data: Record<string, unknown> = { name: trimmed ? ' x ' : 'x' };
+    for (let i = 0; i < 12; i++) {
+      resources[`r${i}`] = {
+        $id: `http://e/r${i}`,
+        $defs: { own: { $dynamicAnchor: 'T', properties: { [`p${i}`]: true } } },
+        $ref: 'http://e/generic',
+      };
+      allOf.push({ $ref: `http://e/r${i}` });
+      data[`p${i}`] = 1;
+    }
+    const schema = {
+      $id: 'http://e/root',
+      $defs: { ...resources, ...(doubled ? shared : {}) },
+      allOf: doubled ? allOf.concat({ $ref: `http://e/root${sharedTop.$ref}` }) : allOf,
+      properties: { name: true },
+      unevaluatedProperties: false,
+    };
+
+    const { err, valid } = await validator.validate(data, schema);
+    expect(err?.details).toBeUndefined();
+    expect(valid).toBe(true);
+    expect(calls).toContain('x');
+  });
+
+  it.each([true, false])(
+    'reads the data a bounded number of times below nested async conditions, valid %s',
+    async (ok) => {
+      const { calls, validator } = setup({}, (value) => Promise.resolve(value !== 'bad'));
+      const node = {
+        properties: { other: { $ref: '#' } },
+        if: { properties: { v: { format: 'later' } } },
+        then: { properties: { next: { $ref: '#' }, other: { $ref: '#' } } },
+        else: { properties: { v: false } },
+      };
+      let reads = 0;
+      let data: object = { v: ok ? 'last' : 'bad' };
+      for (let i = 0; i < 100; i++) {
+        data = { v: `v${i}`, next: data };
+      }
+      const root = {
+        ...data,
+        get other() {
+          reads++;
+          return {};
+        },
+      };
+
+      const { valid } = await validator.validate(root, node);
+      expect(valid).toBe(ok);
+      expect(new Set(calls).size).toBe(calls.length);
+      expect(reads).toBeLessThan(200);
+    }
+  );
 });

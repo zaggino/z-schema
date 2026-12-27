@@ -1,7 +1,7 @@
 import type { Report } from '../report.js';
 import type { ResolvedAnchors } from './ref.js';
 
-import { anchorsHold, keepNewest, replayAnchorReads, resolvedAnchorsSince, sameAnchors } from './ref.js';
+import { anchorsHold, keepNewest, MAX_KEPT, replayAnchorReads, resolvedAnchorsSince, sameAnchors } from './ref.js';
 
 /** Whether a branch passed, with the anchors that outcome depends on. */
 interface Verdict {
@@ -48,7 +48,9 @@ export function cacheValidationResult(
   } else if (typeof stored === 'boolean') {
     schemaMap.set(json, [{ anchors: undefined, passed: stored }, verdict]);
   } else {
-    keepNewest(stored, verdict, sameVerdictAnchors);
+    // A dropped verdict is worked out again by validating the branch, which gives no answer while an async format is
+    // pending. Schemas with repeated subschemas know the answers by then; in others, the paths of the schema bound the list.
+    keepNewest(stored, verdict, sameVerdictAnchors, report.run.reuses ? MAX_KEPT : Infinity);
   }
 }
 

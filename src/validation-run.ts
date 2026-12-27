@@ -88,6 +88,12 @@ export interface ValidationRun {
   formats: FormatResults | undefined;
 }
 
+/** Drops what `formats` holds, which tasks can still lead to. */
+export function releaseFormats(formats: FormatResults): void {
+  formats.outcomes.clear();
+  formats.records?.clear();
+}
+
 /** The options of a run that neither reuses results nor tracks anchors, as in the schema phase. */
 const PLAIN_RUN: RunOptions = { reuses: false, movable: false };
 
