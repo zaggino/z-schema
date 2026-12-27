@@ -1,9 +1,8 @@
 import type { AsyncTask, TaskProcessFn, TaskResult } from './async-tasks.js';
 import type { ErrorCode, ErrorParam } from './errors.js';
 import type { JsonSchema, JsonSchemaAll, JsonSchemaInternal } from './json-schema-versions.js';
+import type { RunOptions, ValidationLimits, ValidationRun } from './validation-run.js';
 import type { BranchVerdicts } from './validation/branch-verdicts.js';
-import type { StoredResults } from './validation/result-reuse.js';
-import type { FormatResults } from './validation/settle-formats.js';
 import type { ValidateCallback, ValidateOptions } from './z-schema-base.js';
 import type { ZSchemaOptions } from './z-schema-options.js';
 
@@ -16,6 +15,7 @@ import { get } from './utils/json.js';
 import { jsonSymbol, schemaSymbol } from './utils/symbols.js';
 import { isAbsoluteUri } from './utils/uri.js';
 import { isObject } from './utils/what-is.js';
+import { newRun } from './validation-run.js';
 import { resolveMaxDataDepth } from './z-schema-options.js';
 
 /**
@@ -24,67 +24,6 @@ import { resolveMaxDataDepth } from './z-schema-options.js';
  * @internal
  */
 export type DetailMode = 'eager' | 'deferred' | 'validity';
-
-/**
- * The limits of one data validation, each the resolved value of the option of the same name.
- *
- * @internal
- */
-export interface ValidationLimits {
-  maxErrors: number;
-  maxDataDepth: number;
-  maxRepeatedChecks: number;
-}
-
-/**
- * The kind of a data validation. `'final'` produces the result. A `'trial'` settles async formats, without the
- * `customValidator`: what depends on a format that has not answered stays undecided.
- *
- * @internal
- */
-export type ValidationPass = 'final' | 'trial';
-
-/**
- * State of one data validation, shared by its root report and every sub-report.
- *
- * @internal
- */
-export interface ValidationRun {
-  /**
-   * Error details built so far, or left out for lack of room, in all reports of the validation (those of
-   * combinator branches that are later dropped included).
-   */
-  built: number;
-  /** The most error details the validation may build: `maxErrors` times `ERROR_BUILD_FACTOR`. */
-  limit: number;
-  /** How often repeated subschemas have run again for the same value, without the free repeats of each value. */
-  repeatedChecks: number;
-  /** The most `repeatedChecks` allowed (`maxRepeatedChecks`). */
-  maxRepeatedChecks: number;
-  /** Whether the schema has repeated subschemas, whose results are reused. */
-  reuses: boolean;
-  /**
-   * Whether outcomes are kept with the anchors they depend on, and evaluated keys are collected in the scopes that
-   * validation entered: for a schema with repeated subschemas or with a reference that can move to another anchor.
-   */
-  tracksAnchors: boolean;
-  pass: ValidationPass;
-  /** Goes up with each `customValidator` call and each settled async task, the points where user code may change the data. */
-  dataEpoch: number;
-  /** Results of repeated subschemas; created on first use. */
-  results: StoredResults | undefined;
-  /**
-   * The anchor names that references resolved against the dynamic scope or recursive anchor stacks, each with the value
-   * `anchorReadCount` had at its last resolution: a run resolved the names with a value above the count at its start.
-   * Created by the first name a reference resolves when `tracksAnchors` is set.
-   */
-  anchorReads: Map<string, number> | undefined;
-  anchorReadCount: number;
-  /** The `$dynamicAnchor` each scope has under a name, `null` for none; created on first use. */
-  anchorTargets: Map<JsonSchemaInternal, Map<string, JsonSchemaInternal | null>> | undefined;
-  /** Set for a schema with repeated subschemas that names a custom format. */
-  formats: FormatResults | undefined;
-}
 
 /** Stands in for every detail a validity-only report records. */
 const VALIDITY_FAILURE: SchemaErrorDetail = Object.freeze({
@@ -364,22 +303,6 @@ function areParamsSafe(params: ErrorParam[]): boolean {
   return true;
 }
 
-const newRun = (limit: number, maxRepeatedChecks: number): ValidationRun => ({
-  built: 0,
-  limit,
-  repeatedChecks: 0,
-  maxRepeatedChecks,
-  reuses: false,
-  tracksAnchors: false,
-  pass: 'final',
-  dataEpoch: 0,
-  results: undefined,
-  anchorReads: undefined,
-  anchorReadCount: 0,
-  anchorTargets: undefined,
-  formats: undefined,
-});
-
 export class Report {
   asyncTasks: AsyncTask[] = [];
   /**
@@ -477,6 +400,18 @@ export class Report {
   }
 
   /**
+   * Takes one level off `dataDepthLeft`, and ends the validation when none is left.
+   *
+   * @internal
+   */
+  enterDataLevel(): void {
+    if (this.dataDepthLeft === 0) {
+      this.exceedDataDepth();
+    }
+    this.dataDepthLeft--;
+  }
+
+  /**
    * Counts one check that repeats earlier ones, and ends the validation past `maxRepeatedChecks`. The error has the shape
    * of `exceedDataDepth`.
    *
@@ -515,7 +450,9 @@ export class Report {
   }
 
   /**
-   * The data path of the value being validated, through all parent reports.
+   * The data path of the value being validated, through all parent reports. `baseDataPath` is set only with a
+   * `customValidator` and shared subschemas, so for other validations the path lacks the index or name of a child of
+   * `contains` or `unevaluated*`.
    *
    * @internal
    */
@@ -560,16 +497,12 @@ export class Report {
    * details the schema phase built and the results it stored do not carry over.
    *
    * @param limits - The resolved limit options.
-   * @param reuses - Whether the schema has repeated subschemas.
-   * @param movable - Whether a reference of the schema can move to another anchor at run time.
    * @internal
    */
-  startDataValidation(limits: ValidationLimits, reuses: boolean, movable: boolean): void {
+  startDataValidation(limits: ValidationLimits, options: RunOptions): void {
     this.errorLimit = limits.maxErrors;
     this.dataDepthLeft = limits.maxDataDepth;
-    this.run = newRun(limits.maxErrors * ERROR_BUILD_FACTOR, limits.maxRepeatedChecks);
-    this.run.reuses = reuses;
-    this.run.tracksAnchors = reuses || movable;
+    this.run = newRun(limits.maxErrors * ERROR_BUILD_FACTOR, limits.maxRepeatedChecks, options);
   }
 
   /**
@@ -887,8 +820,14 @@ export class Report {
   recordAnchorRead(name: string): void {
     const { run } = this;
     if (run.tracksAnchors) {
-      run.anchorReads ??= new Map();
-      run.anchorReads.set(name, ++run.anchorReadCount);
+      run.anchorReads ??= { names: [], readAt: [], indexes: new Map() };
+      const { names, readAt, indexes } = run.anchorReads;
+      let index = indexes.get(name);
+      if (index === undefined) {
+        index = names.push(name) - 1;
+        indexes.set(name, index);
+      }
+      readAt[index] = ++run.anchorReadCount;
     }
   }
 

@@ -86,7 +86,7 @@ export function enteredScope(schema: JsonSchemaInternal, startsReport: boolean):
 
 /** The node when it is a dynamic scope only because it starts a report. */
 export function reportScope(schema: JsonSchemaInternal, startsReport: boolean): JsonSchemaInternal | undefined {
-  return startsReport && !schema.__$resourceRoot && typeof getId(schema) !== 'string' ? schema : undefined;
+  return startsReport && enteredScope(schema, false) === undefined ? schema : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -115,10 +115,11 @@ export function resolvedAnchorsSince(
   }
   const names: string[] = [];
   const targets: Array<JsonSchemaInternal | undefined> = [];
-  for (const [name, readAt] of run.anchorReads!) {
-    if (readAt > anchorReadCount) {
-      names.push(name);
-      targets.push(findOuterAnchor(report, name, innermost));
+  const reads = run.anchorReads!;
+  for (let i = 0; i < reads.names.length; i++) {
+    if (reads.readAt[i] > anchorReadCount) {
+      names.push(reads.names[i]);
+      targets.push(findOuterAnchor(report, reads.names[i], innermost));
     }
   }
   return { names, targets };
@@ -157,6 +158,30 @@ export function sameAnchors(a: ResolvedAnchors | undefined, b: ResolvedAnchors |
     }
   }
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Bounded lists of outcomes for different anchors
+// ---------------------------------------------------------------------------
+
+/** The most outcomes kept for different anchors: results and branch verdicts of a value, visits of a collection. */
+export const MAX_KEPT = 8;
+
+/**
+ * Appends `entry` to `list`, oldest first. It replaces the newest entry with the same conditions, else the oldest one is
+ * dropped when the list holds `MAX_KEPT`.
+ */
+export function keepNewest<T>(list: T[], entry: T, same: (a: T, b: T) => boolean): void {
+  let index = list.length - 1;
+  while (index >= 0 && !same(list[index], entry)) {
+    index--;
+  }
+  if (index >= 0) {
+    list.splice(index, 1);
+  } else if (list.length === MAX_KEPT) {
+    list.shift();
+  }
+  list.push(entry);
 }
 
 // ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 import type { AsyncTask } from '../async-tasks.js';
 import type { FormatValidatorFn } from '../format-validators.js';
 import type { JsonSchemaInternal } from '../json-schema-versions.js';
-import type { ValidationLimits, ValidationPass, ValidationRun } from '../report.js';
+import type { ValidationLimits, ValidationPass, ValidationRun } from '../validation-run.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
 
 import { Report } from '../report.js';
@@ -277,10 +277,7 @@ function startPass(
   repeatedChecks: number,
   limits: ValidationLimits
 ): void {
-  report.startDataValidation(limits, true, true);
-  report.run.pass = pass;
-  report.run.formats = formats;
-  report.run.repeatedChecks = repeatedChecks;
+  report.startDataValidation(limits, { reuses: true, movable: true, pass, formats, repeatedChecks });
 }
 
 /**

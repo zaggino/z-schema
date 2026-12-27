@@ -1,7 +1,7 @@
 import type { Report } from '../report.js';
 import type { ResolvedAnchors } from './ref.js';
 
-import { anchorsHold, replayAnchorReads, resolvedAnchorsSince, sameAnchors } from './ref.js';
+import { anchorsHold, keepNewest, replayAnchorReads, resolvedAnchorsSince, sameAnchors } from './ref.js';
 
 /** Whether a branch passed, with the anchors that outcome depends on. */
 interface Verdict {
@@ -9,8 +9,7 @@ interface Verdict {
   readonly passed: boolean;
 }
 
-/** The most verdicts kept for one branch and value, for different anchors. */
-const MAX_VERDICTS = 8;
+const sameVerdictAnchors = (a: Verdict, b: Verdict): boolean => sameAnchors(a.anchors, b.anchors);
 
 /**
  * Whether each combinator branch or `contains` schema passed for a value, read when evaluated properties and items are
@@ -49,16 +48,7 @@ export function cacheValidationResult(
   } else if (typeof stored === 'boolean') {
     schemaMap.set(json, [{ anchors: undefined, passed: stored }, verdict]);
   } else {
-    let same = stored.length - 1;
-    while (same >= 0 && !sameAnchors(stored[same].anchors, anchors)) {
-      same--;
-    }
-    if (same >= 0) {
-      stored.splice(same, 1);
-    } else if (stored.length === MAX_VERDICTS) {
-      stored.shift();
-    }
-    stored.push(verdict);
+    keepNewest(stored, verdict, sameVerdictAnchors);
   }
 }
 

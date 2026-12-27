@@ -3,7 +3,7 @@ import type { Report } from '../report.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
 import type { ResolvedAnchors } from './ref.js';
 
-import { anchorsHold, replayAnchorReads, reportScope, resolvedAnchorsSince, sameAnchors } from './ref.js';
+import { anchorsHold, keepNewest, replayAnchorReads, reportScope, resolvedAnchorsSince, sameAnchors } from './ref.js';
 import { queueUndecided } from './settle-formats.js';
 import { stopsAtError } from './shared.js';
 
@@ -23,9 +23,6 @@ interface ResultMemoEntry {
 
 /** How often a node may run again for one value before the repeats count towards `maxRepeatedChecks`. */
 const FREE_REPEATS = 16;
-
-/** The most results kept for one node and value, for different conditions. */
-const MAX_ENTRIES = 8;
 
 /** Stored results by schema node and then by data value; an array, oldest first, once there is a second one. */
 type ResultMemo = Map<object, Map<unknown, ResultMemoEntry | ResultMemoEntry[]>>;
@@ -252,7 +249,7 @@ function sameConditions(a: ResultMemoEntry, b: ResultMemoEntry): boolean {
  * unsettled, whatever errors it had. Of the other runs, one without new errors is stored as valid, but not when the
  * report was truncated during it, because that can hide errors. One with new errors is stored as invalid, truncated or
  * not, and only in a validity-only report: any other report needs the details rebuilt. An earlier entry with the same
- * conditions is replaced, as after a nested run of the same node. Past `MAX_ENTRIES` sets of conditions, the oldest
+ * conditions is replaced, as after a nested run of the same node. Past `MAX_KEPT` sets of conditions, the oldest
  * entry is dropped.
  */
 function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
@@ -290,16 +287,7 @@ function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, 
   if (stored === undefined) {
     byJson.set(json, entry);
   } else if (Array.isArray(stored)) {
-    let same = stored.length - 1;
-    while (same >= 0 && !sameConditions(stored[same], entry)) {
-      same--;
-    }
-    if (same >= 0) {
-      stored.splice(same, 1);
-    } else if (stored.length === MAX_ENTRIES) {
-      stored.shift();
-    }
-    stored.push(entry);
+    keepNewest(stored, entry, sameConditions);
   } else {
     byJson.set(json, sameConditions(stored, entry) ? entry : [stored, entry]);
   }
