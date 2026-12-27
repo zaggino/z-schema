@@ -479,6 +479,98 @@ const recursing = (name: string, maxProperties: number) => ({
   $ref: 'http://e/gen',
 });
 
+// Whether many paths meet somewhere in a schema must not change which keys count as evaluated.
+describe.each([
+  ['with', '#/$defs/p8'],
+  ['without', '#/$defs/p0'],
+])('evaluated keys behind moving references, %s shared paths elsewhere', (_name, elsewhere) => {
+  const never = { $ref: elsewhere };
+
+  it.each([
+    ['properties', { a: 1 }, { properties: { a: true } }, 'unevaluatedProperties'],
+    ['items', [1], { prefixItems: [true] }, 'unevaluatedItems'],
+  ])('collects the %s of the anchor that a resource below gives', (_kind, data, x, keyword) => {
+    const schema = {
+      $id: 'http://e/root',
+      allOf: [at('str')],
+      [keyword]: false,
+      properties: { never },
+      $defs: {
+        gen: { $id: 'http://e/gen', $dynamicRef: '#x', $defs: { x: { $dynamicAnchor: 'x' } } },
+        str: moving('str', 'gen', x),
+        p0: { type: 'null' },
+        ...chainToP8(),
+      },
+    };
+    expect(counting('draft2020-12', true).validator.validate(data, schema).valid).toBe(true);
+  });
+
+  // `branch` is a dynamic scope only because it starts a report, and only that moves the reference of `gen` to `own`.
+  it.each(
+    ['anyOf', 'oneOf', 'if'].flatMap((keyword) => [
+      { keyword, own: 'object', valid: true },
+      { keyword, own: 'string', valid: false },
+    ])
+  )('collects the properties of a branch of $keyword as it was validated, $own', ({ keyword, own, valid }) => {
+    const branch = {
+      anyOf: [{ ...at('gen'), properties: { foo: true } }, true],
+      $defs: { own: { $id: 'http://e/own', $dynamicAnchor: 'x', type: own } },
+    };
+    const schema = {
+      $schema: DRAFT_URIS[3],
+      $id: 'http://e/root',
+      [keyword]: keyword === 'if' ? branch : [branch],
+      unevaluatedProperties: false,
+      properties: { never },
+      $defs: {
+        gen: {
+          $id: 'http://e/gen',
+          $dynamicRef: '#x',
+          $defs: { d: { $dynamicAnchor: 'x', type: own === 'object' ? 'string' : 'object' } },
+        },
+        p0: {},
+        ...chainToP8(),
+      },
+    };
+    expect(counting('draft2020-12', true).validator.validate({ foo: 1 }, schema).valid).toBe(valid);
+  });
+
+  // `gen` has a property `foo` only where its anchor `x` accepts an object, which is under `O`.
+  it.each(['O', 'S', 'OS', 'SO', 'OSO', 'SOS'])(
+    'collects the evaluated properties of a definition checked under the scopes %s',
+    (order) => {
+      const resource = (name: string, type: string) => ({
+        $id: `http://e/${name}`,
+        $defs: { x: { $dynamicAnchor: 'x', type }, w1: at('gen'), w2: at('gen') },
+      });
+      const $defs: Record<string, unknown> = {
+        gen: {
+          $id: 'http://e/gen',
+          anyOf: [{ $dynamicRef: '#x', properties: { foo: true } }, true],
+          $defs: { d: { $dynamicAnchor: 'x' } },
+        },
+        O: resource('O', 'object'),
+        S: resource('S', 'string'),
+        p0: at('gen'),
+        ...chainToP8(),
+      };
+      const uses: Record<string, number> = {};
+      const schema = {
+        $id: 'http://e/root',
+        unevaluatedProperties: false,
+        allOf: Array.from(order, (name) => {
+          uses[name] = (uses[name] ?? 0) + 1;
+          return at(`${name}#/$defs/w${uses[name]}`);
+        }),
+        $defs,
+        properties: { never },
+      };
+      const { validator } = counting('draft2020-12', true);
+      expect(validator.validate({ foo: 1 }, schema).valid).toBe(order.includes('O'));
+    }
+  );
+});
+
 describe('definitions reached under different dynamic scopes', () => {
   it('runs a definition once for each target its reference moves to', () => {
     const paths = ['str#/$defs/w1', 'num#/$defs/w1', 'str#/$defs/w2', 'num#/$defs/w2'].map(at);
@@ -587,69 +679,4 @@ describe('definitions reached under different dynamic scopes', () => {
       'OBJECT_UNEVALUATED_PROPERTIES',
     ]);
   });
-
-  // `branch` is a dynamic scope only because it starts a report, and only that moves the reference of `gen` to `own`.
-  it.each(
-    ['anyOf', 'oneOf', 'if'].flatMap((keyword) => [
-      { keyword, own: 'object', valid: true },
-      { keyword, own: 'string', valid: false },
-    ])
-  )('collects the properties of a branch of $keyword as it was validated, $own', ({ keyword, own, valid }) => {
-    const branch = {
-      anyOf: [{ ...at('gen'), properties: { foo: true } }, true],
-      $defs: { own: { $id: 'http://e/own', $dynamicAnchor: 'x', type: own } },
-    };
-    const schema = {
-      $schema: DRAFT_URIS[3],
-      $id: 'http://e/root',
-      [keyword]: keyword === 'if' ? branch : [branch],
-      unevaluatedProperties: false,
-      properties: { never: { $ref: '#/$defs/p8' } },
-      $defs: {
-        gen: {
-          $id: 'http://e/gen',
-          $dynamicRef: '#x',
-          $defs: { d: { $dynamicAnchor: 'x', type: own === 'object' ? 'string' : 'object' } },
-        },
-        p0: {},
-        ...chainToP8(),
-      },
-    };
-    expect(counting('draft2020-12', true).validator.validate({ foo: 1 }, schema).valid).toBe(valid);
-  });
-
-  // `gen` has a property `foo` only where its anchor `x` accepts an object, which is under `O`.
-  it.each(['O', 'S', 'OS', 'SO', 'OSO', 'SOS'])(
-    'collects the evaluated properties of a definition checked under the scopes %s',
-    (order) => {
-      const resource = (name: string, type: string) => ({
-        $id: `http://e/${name}`,
-        $defs: { x: { $dynamicAnchor: 'x', type }, w1: at('gen'), w2: at('gen') },
-      });
-      const $defs: Record<string, unknown> = {
-        gen: {
-          $id: 'http://e/gen',
-          anyOf: [{ $dynamicRef: '#x', properties: { foo: true } }, true],
-          $defs: { d: { $dynamicAnchor: 'x' } },
-        },
-        O: resource('O', 'object'),
-        S: resource('S', 'string'),
-        p0: at('gen'),
-        ...chainToP8(),
-      };
-      const uses: Record<string, number> = {};
-      const schema = {
-        $id: 'http://e/root',
-        unevaluatedProperties: false,
-        allOf: Array.from(order, (name) => {
-          uses[name] = (uses[name] ?? 0) + 1;
-          return at(`${name}#/$defs/w${uses[name]}`);
-        }),
-        $defs,
-        properties: { never: { $ref: '#/$defs/p8' } },
-      };
-      const { validator } = counting('draft2020-12', true);
-      expect(validator.validate({ foo: 1 }, schema).valid).toBe(order.includes('O'));
-    }
-  );
 });

@@ -32,8 +32,7 @@ export const findDynamicAnchorInScope = (scopeSchema: JsonSchemaInternal, anchor
 /** `findDynamicAnchorInScope`, remembered for the validation: it walks the whole scope. */
 function anchorInScope(report: Report, scope: JsonSchemaInternal, name: string): JsonSchemaInternal | undefined {
   const { run } = report;
-  // without reusable results to compare, there is nothing to gain from keeping the targets
-  if (!run.reuses) {
+  if (!run.tracksAnchors) {
     return findDynamicAnchorInScope(scope, name);
   }
   run.anchorTargets ??= new Map();

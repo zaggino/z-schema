@@ -36,7 +36,7 @@ export function cacheValidationResult(
     schemaMap = new Map();
     report.__validationResultCache.set(schema, schemaMap);
   }
-  // without reusable results no reads are recorded, so this is always a boolean then
+  // without `ValidationRun.tracksAnchors` no reads are recorded, so this is always a boolean then
   const anchors = resolvedAnchorsSince(report, anchorReadCount);
   if (anchors === undefined) {
     schemaMap.set(json, passed);

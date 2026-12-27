@@ -212,6 +212,8 @@ export interface ZSchemaInternalProperties {
   __$graphMarked?: boolean;
   /** Set on a root from which `markRepeatedNodes` marked at least one node. */
   __$hasRepeated?: boolean;
+  /** Set by `markRepeatedNodes` on a root from which some reference can move to another anchor at run time. */
+  __$movable?: boolean;
   /** Set by `markRepeatedNodes` on a root: the distinct `format` names of the schemas reachable from it. */
   __$formats?: string[];
 }

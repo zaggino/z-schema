@@ -250,7 +250,7 @@ export class ZSchemaBase {
       if (formats !== undefined && namesCustomFormat(formats, this.options)) {
         validateSettlingFormats(this, report, _schema, json, limits);
       } else {
-        report.startDataValidation(limits, reuses);
+        report.startDataValidation(limits, reuses, _schema.__$movable === true);
         validateJson(this, report, _schema, json);
       }
       if (!callback) {

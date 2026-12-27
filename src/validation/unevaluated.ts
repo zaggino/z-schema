@@ -197,7 +197,7 @@ function collectEvaluated(
     return false;
   }
   if (currentSchema.__$repeated === undefined) {
-    return report.run.reuses
+    return report.run.tracksAnchors
       ? collectInScope(ctx, report, currentSchema, json, dataKeys, evaluation, depth, startsReport)
       : collectFromNode(ctx, report, currentSchema, json, dataKeys, evaluation, depth);
   }

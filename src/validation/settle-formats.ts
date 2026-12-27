@@ -265,10 +265,10 @@ function startPass(
   limits: ValidationLimits
 ): void {
   if (pass === 'search') {
-    report.startDataValidation({ ...limits, maxErrors: Infinity }, true);
+    report.startDataValidation({ ...limits, maxErrors: Infinity }, true, true);
     report.detailMode = 'validity';
   } else {
-    report.startDataValidation(limits, true);
+    report.startDataValidation(limits, true, true);
   }
   report.run.pass = pass;
   report.run.formats = formats;

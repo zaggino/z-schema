@@ -108,6 +108,10 @@ A `customValidator` runs once per shared subschema and data location, not once p
 
 See [options.md#maxrepeatedchecks](options.md#maxrepeatedchecks) and [options.md#customvalidator](options.md#customvalidator) for details.
 
+#### unevaluatedProperties and unevaluatedItems behind `$dynamicRef` and `$recursiveRef` in 12.10.0
+
+The keywords now count the properties and items that the reference's actual target evaluates. Before, they could look at another target than validation did, so a schema that combines them with a `$dynamicRef` or `$recursiveRef` may accept data that it rejected before, or the other way round.
+
 #### maxDataDepth: data nested deeper than 500 levels is invalid by default
 
 With default options, data nested deeper than 500 levels is reported as invalid with `MAX_DATA_DEPTH_EXCEEDED`. Set `maxDataDepth` higher, or to `Infinity`, to change that:

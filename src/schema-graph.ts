@@ -371,7 +371,10 @@ export function markRepeatedNodes(root: JsonSchemaInternal | boolean, legacyRefs
   if (graph.movable) {
     graph = collectGraph(root, legacyRefs, true);
   }
-  const { nodes, edges, inPlaceEdges, entered, hubs } = graph;
+  const { nodes, edges, inPlaceEdges, entered, hubs, movable } = graph;
+  if (movable) {
+    root.__$movable = true;
+  }
   collectFormats(root, nodes);
   const repeated = mergePoints(edges, (node) => node === ROOT);
   const inPlace = mergePoints(inPlaceEdges, (node) => entered[node]);

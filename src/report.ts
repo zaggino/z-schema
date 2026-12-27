@@ -63,6 +63,11 @@ export interface ValidationRun {
   maxRepeatedChecks: number;
   /** Whether the schema has repeated subschemas, whose results are reused. */
   reuses: boolean;
+  /**
+   * Whether outcomes are kept with the anchors they depend on, and evaluated keys are collected in the scopes that
+   * validation entered: for a schema with repeated subschemas or with a reference that can move to another anchor.
+   */
+  tracksAnchors: boolean;
   pass: ValidationPass;
   /** Goes up with each `customValidator` call and each settled async task, the points where user code may change the data. */
   dataEpoch: number;
@@ -71,7 +76,7 @@ export interface ValidationRun {
   /**
    * The anchor names that references resolved against the dynamic scope or recursive anchor stacks, each with the value
    * `anchorReadCount` had at its last resolution: a run resolved the names with a value above the count at its start.
-   * Created by the first name a reference resolves in a schema with repeated subschemas.
+   * Created by the first name a reference resolves when `tracksAnchors` is set.
    */
   anchorReads: Map<string, number> | undefined;
   anchorReadCount: number;
@@ -365,6 +370,7 @@ const newRun = (limit: number, maxRepeatedChecks: number): ValidationRun => ({
   repeatedChecks: 0,
   maxRepeatedChecks,
   reuses: false,
+  tracksAnchors: false,
   pass: 'final',
   dataEpoch: 0,
   results: undefined,
@@ -550,13 +556,15 @@ export class Report {
    *
    * @param limits - The resolved limit options.
    * @param reuses - Whether the schema has repeated subschemas.
+   * @param movable - Whether a reference of the schema can move to another anchor at run time.
    * @internal
    */
-  startDataValidation(limits: ValidationLimits, reuses: boolean): void {
+  startDataValidation(limits: ValidationLimits, reuses: boolean, movable: boolean): void {
     this.errorLimit = limits.maxErrors;
     this.dataDepthLeft = limits.maxDataDepth;
     this.run = newRun(limits.maxErrors * ERROR_BUILD_FACTOR, limits.maxRepeatedChecks);
     this.run.reuses = reuses;
+    this.run.tracksAnchors = reuses || movable;
   }
 
   /**
@@ -873,7 +881,7 @@ export class Report {
    */
   recordAnchorRead(name: string): void {
     const { run } = this;
-    if (run.reuses) {
+    if (run.tracksAnchors) {
       run.anchorReads ??= new Map();
       run.anchorReads.set(name, ++run.anchorReadCount);
     }
