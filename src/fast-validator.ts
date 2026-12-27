@@ -170,29 +170,34 @@ interface DriverState extends BuildState {
 }
 
 /**
- * Wraps the check of a repeated subschema (see `schema-graph.ts`) so a second branch that reaches it with
- * the same value reuses the earlier result, for an object or array only at the same remaining data depth. Results
- * live in `run.memo`, which holds them for one run only.
+ * Runs the check of a repeated subschema, or returns its earlier result for the same value, for an object or array
+ * only at the same remaining data depth. Results live in `run.memo`, which holds them for one run only.
  */
-function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }, node: object): FastValidator {
-  return (json) => {
-    const known = run.memo?.get(node)?.get(json);
-    const { left } = run;
-    // a primitive has no nested levels, so the remaining depth does not change its result
-    if (known !== undefined && (known.left === left || typeof json !== 'object' || json === null)) {
-      return known.passed;
-    }
-    const passed = slot.fn(json);
-    // read after the call: the first call's own recursion may have created the map
-    let byData = run.memo?.get(node);
-    if (byData === undefined) {
-      byData = new Map();
-      (run.memo ??= new Map()).set(node, byData);
-    }
-    // replaces an entry stored at another remaining depth
-    byData.set(json, { left, passed });
-    return passed;
-  };
+function checkOnce(run: DataDepthRun, slot: { fn: FastValidator }, node: object, json: unknown): boolean {
+  const known = run.memo?.get(node)?.get(json);
+  const { left } = run;
+  // a primitive has no nested levels, so the remaining depth does not change its result
+  if (known !== undefined && (known.left === left || typeof json !== 'object' || json === null)) {
+    return known.passed;
+  }
+  const passed = slot.fn(json);
+  // read after the call: the first call's own recursion may have created the map
+  let byData = run.memo?.get(node);
+  if (byData === undefined) {
+    byData = new Map();
+    (run.memo ??= new Map()).set(node, byData);
+  }
+  // replaces an entry stored at another remaining depth
+  byData.set(json, { left, passed });
+  return passed;
+}
+
+/** Wraps the check of a repeated subschema so results are reused for the values its marks name (`schema-graph.ts`). */
+function memoizeByData(run: DataDepthRun, slot: { fn: FastValidator }, node: JsonSchemaInternal): FastValidator {
+  if (node.__$repeatedInPlace === true) {
+    return (json) => checkOnce(run, slot, node, json);
+  }
+  return (json) => (typeof json === 'object' && json !== null ? checkOnce(run, slot, node, json) : slot.fn(json));
 }
 
 function compileNode(state: DriverState, node: unknown): FastValidator {
@@ -293,7 +298,7 @@ export function buildFastValidator(schema: JsonSchemaInternal, ctx: ZSchemaBase)
     compileChild: (child) => compileNode(state, child),
   };
   try {
-    markRepeatedNodes(schema);
+    markRepeatedNodes(schema, !isModernDraft(ctx.options.version));
     const built = compileNode(state, schema);
     // A collector would evaluate an impure (custom) check twice, where the interpreter reuses its first result.
     return state.notes.customFormat && state.notes.rechecks ? undefined : { check: built, depth: run };

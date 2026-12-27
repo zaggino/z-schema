@@ -10,7 +10,6 @@ import type { ZSchemaBase } from '../z-schema-base.js';
  */
 export interface ResultMemoEntry {
   readonly depthLeft: number;
-  readonly unevaluated: boolean;
   /** The meta-schema of the root schema, which decides the vocabularies of nodes that declare none. */
   readonly rootMeta: unknown;
   /** Whether the run read the stacks below; when it did not, the result holds under any stacks. */
@@ -18,9 +17,10 @@ export interface ResultMemoEntry {
   readonly dynamicScope: readonly JsonSchemaInternal[];
   readonly recursiveAnchors: readonly JsonSchemaInternal[];
   readonly valid: boolean;
-  /** The entry for the same value with the opposite `unevaluated` state. */
-  other: ResultMemoEntry | undefined;
 }
+
+/** Stored results by schema node and then by data value. */
+export type ResultMemo = Map<object, Map<unknown, ResultMemoEntry>>;
 
 /**
  * What a report held before a repeated node ran, to tell afterwards whether the run can be stored.
@@ -74,15 +74,14 @@ export function canReuse(ctx: ZSchemaBase, report: Report): boolean {
 /**
  * The earlier result for `json` at `schema` that `report` can use, when everything it depends on matches: the
  * remaining data depth (objects and arrays only, because a primitive has no nested levels), whether `json` is the
- * unevaluated instance, the root meta-schema, and the dynamic scope and recursive anchor stacks when the run read
- * them. An invalid result is usable only in a validity-only report, because
- * any other report needs the details rebuilt.
+ * unevaluated instance (each case has a memo of its own), the root meta-schema, and the dynamic scope and recursive
+ * anchor stacks when the run read them. An invalid result is usable only in a validity-only report, because any other
+ * report needs the details rebuilt.
  */
 export function findReusable(report: Report, schema: JsonSchemaInternal, json: unknown): ResultMemoEntry | undefined {
-  let entry = report.run.resultMemo?.get(schema)?.get(json);
-  if (entry !== undefined && entry.unevaluated !== (report.__$unevaluatedInstance === json)) {
-    entry = entry.other;
-  }
+  const { run } = report;
+  const memo = report.__$unevaluatedInstance === json ? run.unevaluatedMemo : run.resultMemo;
+  const entry = memo?.get(schema)?.get(json);
   if (
     entry === undefined ||
     (!entry.valid && report.detailMode !== 'validity') ||
@@ -99,6 +98,11 @@ export function findReusable(report: Report, schema: JsonSchemaInternal, json: u
     return undefined;
   }
   return entry;
+}
+
+/** Whether results of `schema` are reused for `json`: the marks differ for primitives (see `schema-graph.ts`). */
+export function isRepeatedFor(schema: JsonSchemaInternal, json: unknown): boolean {
+  return (typeof json === 'object' && json !== null ? schema.__$repeated : schema.__$repeatedInPlace) === true;
 }
 
 /** Records the state of `report` before a repeated node runs. */
@@ -118,9 +122,9 @@ export function captureStart(report: Report, schema: JsonSchemaInternal, json: u
 /**
  * Stores the result of a run that began at `start`. Valid results are always stored. Invalid ones are stored only
  * in a validity-only report, because a report that keeps details needs them rebuilt. Nothing is stored when the run
- * queued async tasks or when the report was truncated during the run (it can hide errors). An entry for the same value
- * and `unevaluated` state is replaced: a run follows a missed lookup, or a nested run of the same node stored first,
- * and in both cases the newer result is correct for its own conditions.
+ * queued async tasks or when the report was truncated during the run (it can hide errors). An earlier entry for the
+ * value is replaced: a run follows a missed lookup, or a nested run of the same node stored first, and in both cases
+ * the newer result is correct for its own conditions.
  */
 export function storeResult(report: Report, schema: JsonSchemaInternal, json: unknown, start: RunStart): void {
   if (report.asyncTasks.length !== start.asyncTasks || deferredTaskCount(report) !== start.deferredTasks) {
@@ -131,30 +135,20 @@ export function storeResult(report: Report, schema: JsonSchemaInternal, json: un
   if (!storable) {
     return;
   }
-  let byJson = report.run.resultMemo?.get(schema);
+  const { run } = report;
+  const memo: ResultMemo = start.unevaluated ? (run.unevaluatedMemo ??= new Map()) : (run.resultMemo ??= new Map());
+  let byJson = memo.get(schema);
   if (byJson === undefined) {
     byJson = new Map();
-    (report.run.resultMemo ??= new Map()).set(schema, byJson);
-  }
-  let other = byJson.get(json);
-  if (other !== undefined) {
-    if (other.unevaluated === start.unevaluated) {
-      ({ other } = other);
-    }
-    // at most two entries stay reachable for one value
-    if (other !== undefined) {
-      other.other = undefined;
-    }
+    memo.set(schema, byJson);
   }
   const stackDependent = report.run.stackReads !== start.stackReads;
   byJson.set(json, {
     depthLeft: start.depthLeft,
-    unevaluated: start.unevaluated,
     rootMeta: start.rootMeta,
     stackDependent,
     dynamicScope: stackDependent ? report.__$dynamicScopeStack.slice() : EMPTY_STACK,
     recursiveAnchors: stackDependent ? report.__$recursiveAnchorStack.slice() : EMPTY_STACK,
     valid,
-    other,
   });
 }

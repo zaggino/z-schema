@@ -21,9 +21,11 @@ interface Evaluation {
   readonly keys: Set<number | string>;
   /** The greatest depth at which each repeated node was visited, created at the first such node. */
   visited: Map<object, number> | undefined;
-  /** The number of `COLLECT_EVALUATED_DEPTH_EXCEEDED` errors reported so far. */
+  /** The number of `COLLECT_EVALUATED_DEPTH_EXCEEDED` errors so far. Compiled collectors defer instead of counting. */
   depthErrors: number;
 }
+
+const startEvaluation = (): Evaluation => ({ keys: new Set(), visited: undefined, depthErrors: 0 });
 
 /**
  * Records a visit of a repeated node. `true` when an earlier visit at the same or a greater depth makes this one
@@ -153,8 +155,9 @@ function collectEvaluated(
     evaluation.depthErrors++;
     return false;
   }
-  // The report has an error and no room for more: ending the collection as if everything were evaluated adds none.
-  if (report.isSpent()) {
+  // Visits cut at the depth limit are not recorded, so the used-up error budget is what ends a collection that keeps
+  // running into the limit. Counting everything as evaluated adds no further error to the invalid report.
+  if (evaluation.depthErrors > 0 && report.isSpent()) {
     report.markTruncated();
     return true;
   }
@@ -427,8 +430,8 @@ export function unevaluatedItemsValidator(ctx: ZSchemaBase, report: Report, sche
     return;
   }
 
-  const evaluatedItems = new Set<number | string>();
-  const evaluation: Evaluation = { keys: evaluatedItems, visited: undefined, depthErrors: 0 };
+  const evaluation = startEvaluation();
+  const evaluatedItems = evaluation.keys;
   if (collectEvaluated(ctx, report, schema, json, undefined, evaluation, 0)) {
     return;
   }
@@ -519,8 +522,8 @@ export function unevaluatedPropertiesValidator(
     return;
   }
 
-  const evaluatedProperties = new Set<number | string>();
-  const evaluation: Evaluation = { keys: evaluatedProperties, visited: undefined, depthErrors: 0 };
+  const evaluation = startEvaluation();
+  const evaluatedProperties = evaluation.keys;
   if (collectEvaluated(ctx, report, schema, json, allKeys, evaluation, 0)) {
     return;
   }
@@ -891,8 +894,9 @@ export function compileUnevaluatedItems(state: BuildState, node: JsonSchemaInter
     if (length === 0) {
       return true;
     }
-    const evaluated = new Set<number | string>();
-    if (collect(json, NO_KEYS, { keys: evaluated, visited: undefined, depthErrors: 0 }, 0)) {
+    const evaluation = startEvaluation();
+    const evaluated = evaluation.keys;
+    if (collect(json, NO_KEYS, evaluation, 0)) {
       return true;
     }
     // the level below the array is entered at the first item that is validated
@@ -941,8 +945,9 @@ export function compileUnevaluatedProperties(state: BuildState, node: JsonSchema
     if (keys.length === 0) {
       return true;
     }
-    const evaluated = new Set<number | string>();
-    if (collect(json, keys, { keys: evaluated, visited: undefined, depthErrors: 0 }, 0)) {
+    const evaluation = startEvaluation();
+    const evaluated = evaluation.keys;
+    if (collect(json, keys, evaluation, 0)) {
       return true;
     }
     // the level below the object is entered at the first key that is validated

@@ -238,6 +238,22 @@ export const cases: BenchCase[] = [
     schema: { $defs: refDefs, $ref: '#/$defs/node' },
     data: refTree(4, 1),
   },
+  {
+    name: 'recursive-json-value',
+    schema: {
+      $ref: '#/$defs/value',
+      $defs: {
+        value: {
+          anyOf: [
+            { type: ['string', 'number', 'boolean', 'null'] },
+            { type: 'array', items: { $ref: '#/$defs/value' } },
+            { type: 'object', additionalProperties: { $ref: '#/$defs/value' } },
+          ],
+        },
+      },
+    },
+    data: uniqueRecords(200),
+  },
   { name: 'one-of-any-of', schema: oneOfAnyOfSchema, data: oneOfAnyOfData },
   {
     name: 'unevaluated-properties',

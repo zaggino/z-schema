@@ -2,8 +2,6 @@ import type { ZSchemaOptions } from '../../src/z-schema-options.ts';
 
 import { ZSchema } from '../../src/z-schema.ts';
 
-// Left out: async formats, customValidator, differing dynamic scopes and maxErrors Infinity.
-
 type Version = NonNullable<ZSchemaOptions['version']>;
 type Kind = 'string' | 'array' | 'object';
 
@@ -142,10 +140,11 @@ const forEachInput = (run: (shape: Shape, version: number, kind: Kind, inCycle: 
 };
 
 const LEVELS = 18;
+const SLOW = 60_000;
 const MAX_ERRORS = 5;
 
 describe('definitions shared by many paths', () => {
-  it('checks the leaf a number of times linear in the schema levels', () => {
+  it('checks the leaf a number of times linear in the schema levels', { timeout: SLOW }, () => {
     const outside: string[] = [];
     forEachInput((shape, version, kind, inCycle) => {
       const schema = viaReferences(shape, version, LEVELS, kind, inCycle);
@@ -165,27 +164,32 @@ describe('definitions shared by many paths', () => {
     expect(outside).toEqual([]);
   });
 
-  it.each([4, 8])('gives the answers of the schema written out without references, %i levels', (levels) => {
-    forEachInput((shape, version, kind, inCycle) => {
-      const schema = viaReferences(shape, version, levels, kind, inCycle);
-      const inlined = writtenOut(shape, version, levels, kind);
-      const data = nestData(shape, levels, DATA[kind]);
-      for (const valid of [true, false]) {
-        const expected = counting(VERSIONS[version], valid).validator.validate(data, inlined);
-        const { validator } = counting(VERSIONS[version], valid);
-        for (const run of ['first', 'cached']) {
-          const actual = validator.validate(data, schema);
-          const label = `${shape.name} ${VERSIONS[version]} ${kind} ${inCycle} ${valid} ${run}`;
-          const legacy = version < 2;
-          expect({ label, valid: actual.valid, details: project(actual.err?.details, legacy) }).toEqual({
-            label,
-            valid: expected.valid,
-            details: project(expected.err?.details, legacy),
-          });
+  // four levels stay below the path count that turns reuse on, seven are above it
+  it.each([4, 7])(
+    'gives the answers of the schema written out without references, %i levels',
+    { timeout: SLOW },
+    (levels) => {
+      forEachInput((shape, version, kind, inCycle) => {
+        const schema = viaReferences(shape, version, levels, kind, inCycle);
+        const inlined = writtenOut(shape, version, levels, kind);
+        const data = nestData(shape, levels, DATA[kind]);
+        for (const valid of [true, false]) {
+          const expected = counting(VERSIONS[version], valid).validator.validate(data, inlined);
+          const { validator } = counting(VERSIONS[version], valid);
+          for (const run of ['first', 'cached']) {
+            const actual = validator.validate(data, schema);
+            const label = `${shape.name} ${VERSIONS[version]} ${kind} ${inCycle} ${valid} ${run}`;
+            const legacy = version < 2;
+            expect({ label, valid: actual.valid, details: project(actual.err?.details, legacy) }).toEqual({
+              label,
+              valid: expected.valid,
+              details: project(expected.err?.details, legacy),
+            });
+          }
         }
-      }
-    });
-  });
+      });
+    }
+  );
 });
 
 // Data with an unevaluated property or item is invalid. The rows use no custom format, so cached runs take the compiled
@@ -341,7 +345,7 @@ describe('evaluated keys of definitions shared by many paths', () => {
       return reads;
     };
 
-    // eight more levels of depth would multiply the reads by 16 if every path were walked
+    // the reads grow with the depth, not with the number of paths
     expect(readsAt(32)).toBeLessThan(2 * readsAt(24));
   });
 

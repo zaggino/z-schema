@@ -48,7 +48,7 @@ import {
   requiredValidator,
 } from './validation/object.js';
 import { isResolvedLegacyTarget, resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
-import { canReuse, captureStart, findReusable, storeResult } from './validation/result-reuse.js';
+import { canReuse, captureStart, findReusable, isRepeatedFor, storeResult } from './validation/result-reuse.js';
 import {
   deferUntilAsyncTasksComplete,
   runAfterPending,
@@ -611,7 +611,7 @@ function runCustomValidator(
 }
 
 /**
- * Validates `json` against a schema node that several branches of a recursive schema can reach, reusing the result
+ * Validates `json` against a schema node that several branches of the schema can reach, reusing the result
  * of an earlier run of the same node on the same value (see `result-reuse.ts` for what a result depends on).
  */
 function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaInternal, json: unknown): boolean {
@@ -699,8 +699,7 @@ export function validate(
     return false;
   }
 
-  // Primitives are reused too: every path to a repeated node checks the same value again.
-  if (reuse && schema.__$repeated === true) {
+  if (reuse && isRepeatedFor(schema, json)) {
     return validateRepeated(ctx, report, schema, json);
   }
 
@@ -717,7 +716,7 @@ export function validate(
     if (
       legacyTarget !== schema &&
       isResolvedLegacyTarget(legacyTarget) &&
-      legacyTarget.__$repeated === true &&
+      isRepeatedFor(legacyTarget, json) &&
       canReuse(ctx, report)
     ) {
       return validateRepeatedTarget(ctx, report, schema, legacyTarget, json);

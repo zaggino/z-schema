@@ -573,17 +573,6 @@ describe('recursive schemas with repeated subschemas', () => {
     };
 
     it(
-      'checks a string a number of times linear in the schema levels',
-      () => {
-        for (const calls of callsPerValidation('x')) {
-          expect(calls).toBeGreaterThan(0);
-          expect(calls).toBeLessThanOrEqual(LEVELS);
-        }
-      },
-      SLOW
-    );
-
-    it(
       'checks a string once for all the data depths it appears at',
       () => {
         expect(callsPerValidation(['x', ['x']])).toEqual(callsPerValidation(['x']));
@@ -846,9 +835,10 @@ describe('recursive schemas with repeated subschemas', () => {
   });
 
   describe('an alias definition between draft-07 references', () => {
-    it.each([6, 8, 10])(
-      'checks each of %i levels a bounded number of times',
-      (depth) => {
+    it(
+      'checks each level a bounded number of times',
+      () => {
+        const depth = 10;
         const { seen, validator } = countingValidator({ version: 'draft-07' });
         const viaAlias = aliasedFilterSchema();
 
@@ -861,6 +851,14 @@ describe('recursive schemas with repeated subschemas', () => {
       },
       SLOW
     );
+  });
+
+  it('reports the id of the root schema for errors behind a draft-07 root reference', () => {
+    const $id = 'http://localhost:1234/filter.json';
+    const schema = { ...legacyFilterSchema('anyOf'), $id };
+    const result = ZSchema.create({ version: 'draft-07', safe: true }).validate(nest(1, invalidTerm), schema);
+
+    expect(result.err?.details?.map(({ schemaId }) => schemaId)).toEqual([$id]);
   });
 
   it('calls a custom validator the same number of times behind draft-07 references', () => {

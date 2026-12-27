@@ -491,7 +491,7 @@ A format function may change the value it is given (an object or array; a string
 
 - **A change must be safe to repeat.** The function can be called more than once for the same value: on a cached schema it runs on the fast path and again when the data turns out to be invalid. Trimming a string property is fine, since a second trim changes nothing; appending a character to it is not, since a second call appends it twice.
 - **No other keyword may depend on the change.** The function can be called before or after the other keywords of the same schema, or not at all: on the fast path the size limits are checked first, and with [`sizeLimitsFirst`](#sizelimitsfirst) a value over a size limit skips `format`. Adding or removing properties of an object or items of an array that `maxProperties`, `properties`, `required`, `maxItems`, `items` or similar keywords look at breaks this rule, and can make the result depend on that order.
-- **The same value must give the same result.** A validation may reuse an earlier result for the same value, a string or number as well as an object or array, instead of calling the function again, so a function that returns different answers for one value, or whose answer depends on when it is called, can have its later answers ignored.
+- **The same value must give the same result.** A validation may reuse an earlier result for the same value instead of calling the function again, so a function that returns different answers for one value, or whose answer depends on when it is called, can have its later answers ignored.
 
 See also [prefilling values with a format](features.md#prefill-default-values-to-object-using-format).
 

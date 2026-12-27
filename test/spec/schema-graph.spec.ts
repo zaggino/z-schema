@@ -26,6 +26,7 @@ const members = (ref: (name: string) => string) => ({
 });
 
 const marked = (node: unknown): boolean => (node as JsonSchemaInternal).__$repeated === true;
+const markedInPlace = (node: unknown): boolean => (node as JsonSchemaInternal).__$repeatedInPlace === true;
 
 // L0 is the leaf, and each level above it reaches the one below through two references.
 const doubling = (levels: number): Record<string, unknown> => {
@@ -43,7 +44,7 @@ describe('markRepeatedNodes', () => {
     const { Filter, Group, Negation, Term } = members((n) => `#/$defs/${n}`);
     const schema = { $ref: '#/$defs/Filter', $defs: { Filter, Group, Negation, Term } };
     const root = compiled(schema);
-    markRepeatedNodes(root);
+    markRepeatedNodes(root, false);
     const defs = root.$defs as Record<string, unknown>;
     expect(marked(defs.Filter)).toBe(true);
     expect(marked(defs.Group)).toBe(false);
@@ -61,7 +62,7 @@ describe('markRepeatedNodes', () => {
       },
     };
     const root = compiled(schema);
-    markRepeatedNodes(root);
+    markRepeatedNodes(root, false);
     const defs = root.$defs as Record<string, unknown>;
     expect(marked(defs.Y)).toBe(true);
     expect(marked(defs.X)).toBe(false);
@@ -75,7 +76,7 @@ describe('markRepeatedNodes', () => {
       definitions: { Filter, Group, Negation, Term },
     };
     const root = compiled(schema, { version: 'draft-04' });
-    markRepeatedNodes(root);
+    markRepeatedNodes(root, true);
     const defs = root.definitions as Record<string, unknown>;
     expect(marked(defs.Filter)).toBe(true);
     expect(marked(defs.Group)).toBe(false);
@@ -90,7 +91,7 @@ describe('markRepeatedNodes', () => {
         Node: { type: 'object', properties: { children: { type: 'array', items: { $ref: '#/$defs/Node' } } } },
       },
     });
-    markRepeatedNodes(root);
+    markRepeatedNodes(root, false);
     expect(marked((root.$defs as Record<string, unknown>).Node)).toBe(false);
     expect(marked(root)).toBe(false);
   });
@@ -101,14 +102,14 @@ describe('markRepeatedNodes', () => {
       properties: { billing: { $ref: '#/$defs/address' }, shipping: { $ref: '#/$defs/address' } },
       $defs: { address: { type: 'object', properties: { street: { type: 'string' } } } },
     });
-    markRepeatedNodes(root);
+    markRepeatedNodes(root, false);
     expect(marked((root.$defs as Record<string, unknown>).address)).toBe(false);
     expect(marked(root)).toBe(false);
   });
 
   it('marks definitions that the paths double through', () => {
     const root = compiled({ $ref: '#/$defs/L12', $defs: doubling(12) });
-    markRepeatedNodes(root);
+    markRepeatedNodes(root, false);
     const defs = root.$defs as Record<string, unknown>;
     for (let i = 0; i < 12; i++) {
       expect(marked(defs[`L${i}`])).toBe(true);
@@ -116,17 +117,34 @@ describe('markRepeatedNodes', () => {
     expect(marked(defs.L12)).toBe(false);
   });
 
+  it('marks for primitives only where paths meet on one data value', () => {
+    const items = { $ref: '#/$defs/Value' };
+    const Value = { anyOf: [{ type: 'string' }, { items }, { additionalProperties: { ...items } }] };
+    const recursive = compiled({ $ref: '#/$defs/Value', $defs: { Value } });
+    markRepeatedNodes(recursive, false);
+    const value = (recursive.$defs as Record<string, unknown>).Value;
+    expect(marked(value)).toBe(true);
+    expect(markedInPlace(value)).toBe(false);
+
+    // the doubling levels are reached through `items`, inside a reference cycle
+    const levels = doubling(12);
+    levels.L0 = { type: ['string', 'array'], items: { $ref: '#/$defs/L12' } };
+    const inCycle = compiled({ $ref: '#/$defs/L12', $defs: levels });
+    markRepeatedNodes(inCycle, false);
+    expect(markedInPlace((inCycle.$defs as Record<string, unknown>).L0)).toBe(true);
+  });
+
   it('marks nothing for many references to one definition', () => {
     const allOf = Array.from({ length: 2000 }, () => ({ $ref: '#/$defs/name' }));
     const root = compiled({ allOf, $defs: { name: { type: 'string' } } });
-    markRepeatedNodes(root);
+    markRepeatedNodes(root, false);
     expect(marked((root.$defs as Record<string, unknown>).name)).toBe(false);
   });
 
   it('marks definitions that the paths double through below a recursive node', () => {
     const Node = { properties: { child: { $ref: '#/$defs/Node' }, value: { $ref: '#/$defs/L12' } } };
     const root = compiled({ $ref: '#/$defs/Node', $defs: { Node, ...doubling(12) } });
-    markRepeatedNodes(root);
+    markRepeatedNodes(root, false);
     const defs = root.$defs as Record<string, unknown>;
     expect(marked(defs.L0)).toBe(true);
     expect(marked(defs.L11)).toBe(true);
@@ -137,7 +155,7 @@ describe('markRepeatedNodes', () => {
     for (let i = 1; i < 5000; i++) {
       chain.push({ $ref: '#', __$refResolved: chain[i - 1] });
     }
-    markRepeatedNodes(chain.at(-1)!);
+    markRepeatedNodes(chain.at(-1)!, false);
     expect(chain.filter(marked)).toEqual([]);
   });
 
@@ -154,7 +172,7 @@ describe('markRepeatedNodes', () => {
       },
       { version: 'draft-07' }
     );
-    markRepeatedNodes(root);
+    markRepeatedNodes(root, true);
     const defs = root.definitions as Record<string, unknown>;
     expect(marked(defs.Alias)).toBe(true);
     expect(marked(defs.Filter)).toBe(true);
