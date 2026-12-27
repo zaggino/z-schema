@@ -342,6 +342,20 @@ function mark(root: JsonSchemaInternal, node: JsonSchemaInternal, reuse: JsonSch
   }
 }
 
+function collectFormats(root: JsonSchemaInternal, nodes: JsonSchemaInternal[]): void {
+  let formats: Set<string> | undefined;
+  for (let i = 0; i < nodes.length; i++) {
+    const format: unknown = nodes[i].format;
+    if (typeof format === 'string') {
+      formats ??= new Set();
+      formats.add(format);
+    }
+  }
+  if (formats !== undefined) {
+    root.__$formats = Array.from(formats);
+  }
+}
+
 /**
  * Sets `__$repeated` on the subschemas reachable from `root` where reuse can pay off (see the module comment). Runs once
  * per root object: the root carries `__$graphMarked` afterwards. Iterative, so a deep schema cannot overflow the stack.
@@ -358,6 +372,7 @@ export function markRepeatedNodes(root: JsonSchemaInternal | boolean, legacyRefs
     graph = collectGraph(root, legacyRefs, true);
   }
   const { nodes, edges, inPlaceEdges, entered, hubs } = graph;
+  collectFormats(root, nodes);
   const repeated = mergePoints(edges, (node) => node === ROOT);
   const inPlace = mergePoints(inPlaceEdges, (node) => entered[node]);
   const reuseOf = (id: number): JsonSchemaInternal['__$repeated'] => {

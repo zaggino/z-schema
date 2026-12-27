@@ -37,6 +37,14 @@ export interface ValidationLimits {
 }
 
 /**
+ * The kind of a data validation. `'final'` produces the result. The other two settle async formats before it, without
+ * the `customValidator`: a `'trial'` stops where the final one would, a `'search'` visits all it can to find formats.
+ *
+ * @internal
+ */
+export type ValidationPass = 'final' | 'trial' | 'search';
+
+/**
  * State of one data validation, shared by its root report and every sub-report.
  *
  * @internal
@@ -55,8 +63,9 @@ export interface ValidationRun {
   maxRepeatedChecks: number;
   /** Whether the schema has repeated subschemas, whose results are reused. */
   reuses: boolean;
-  /** Whether this pass calls the `customValidator`; false in the passes that settle async formats. */
-  callHook: boolean;
+  pass: ValidationPass;
+  /** Goes up with each `customValidator` call and each settled async task, the points where user code may change the data. */
+  dataEpoch: number;
   /** Results of repeated subschemas; created on first use. */
   results: StoredResults | undefined;
   /**
@@ -68,7 +77,7 @@ export interface ValidationRun {
   anchorReadCount: number;
   /** The `$dynamicAnchor` each scope has under a name, `null` for none; created on first use. */
   anchorTargets: Map<JsonSchemaInternal, Map<string, JsonSchemaInternal | null>> | undefined;
-  /** Set for a schema with repeated subschemas when custom formats are registered. */
+  /** Set for a schema with repeated subschemas that names a custom format. */
   formats: FormatResults | undefined;
 }
 
@@ -356,7 +365,8 @@ const newRun = (limit: number, maxRepeatedChecks: number): ValidationRun => ({
   repeatedChecks: 0,
   maxRepeatedChecks,
   reuses: false,
-  callHook: true,
+  pass: 'final',
+  dataEpoch: 0,
   results: undefined,
   anchorReads: undefined,
   anchorReadCount: 0,
@@ -450,17 +460,22 @@ export class Report {
 
   /**
    * Ends the validation: the data is nested deeper than `maxDataDepth`. Throws a `ValidateError` with one detail,
-   * whose param is the limit in force and whose paths include the segments of every enclosing report.
+   * whose param is the limit in force and whose paths include the segments of every enclosing report. A search pass
+   * only records a failure, and the caller must not enter the data.
    *
    * @internal
    */
-  throwDataDepthExceeded(): never {
+  exceedDataDepth(): void {
+    if (this.run.pass === 'search') {
+      this.addValidityFailure();
+      return;
+    }
     this.throwLimitExceeded('MAX_DATA_DEPTH_EXCEEDED', resolveMaxDataDepth(this.options.maxDataDepth));
   }
 
   /**
    * Counts one check that repeats earlier ones, and ends the validation past `maxRepeatedChecks`. The error has the shape
-   * of `throwDataDepthExceeded`.
+   * of `exceedDataDepth`.
    *
    * @internal
    */
@@ -844,7 +859,9 @@ export class Report {
   addValidityFailure(): void {
     // a customValidator gets this report and may write to its errors, so it gets a copy it can change
     this.errors.push(
-      typeof this.options.customValidator === 'function' ? { ...VALIDITY_FAILURE, params: [] } : VALIDITY_FAILURE
+      typeof this.options.customValidator === 'function'
+        ? { ...VALIDITY_FAILURE, params: [], schemaPath: [] }
+        : VALIDITY_FAILURE
     );
     this.errorCount++;
   }

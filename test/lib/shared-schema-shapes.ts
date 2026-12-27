@@ -44,11 +44,9 @@ export const SHAPES: Shape[] = [
   { name: '$ref with a sibling', from: 2, level: (p, q) => ({ ...p(), allOf: [q()] }) },
 ];
 
-// The `back` property, which no data has, closes a reference cycle without changing any result.
-export const leafOf = (kind: Kind, back?: object): Record<string, unknown> => ({
+export const leafOf = (kind: Kind): Record<string, unknown> => ({
   type: kind,
   format: 'count',
-  ...(back === undefined ? {} : { properties: { back } }),
 });
 
 export const DATA: Record<Kind, unknown> = { string: 'x', array: [], object: { k: 1 } };
@@ -89,6 +87,7 @@ export const viaReferences = (
   const ref = (i: number) => () => ({ $ref: `${base}#/${defs}/L${i}` });
   const top = ref(levels)();
   const table: Record<string, unknown> = {
+    // the `back` property, which no data has, closes a reference cycle without changing any result
     L0: inCycle ? { ...leaf, properties: { ...(leaf.properties as object), back: top } } : leaf,
   };
   for (let i = 1; i <= levels; i++) {

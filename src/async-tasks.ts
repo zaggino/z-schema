@@ -85,6 +85,7 @@ export function drainTasks(report: Report, config: DrainConfig): void {
       return;
     }
     try {
+      report.run.dataEpoch++;
       const previousLength = report.asyncTasks.length;
       asyncTaskResultProcessFn(asyncTaskResult);
       tasksCount += report.asyncTasks.length - previousLength - 1;

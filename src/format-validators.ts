@@ -425,7 +425,7 @@ const inbuiltValidators = createDict<FormatValidatorFn>({
   uuid: uuidValidator,
 });
 
-const inbuiltValidatorFns = new Set<FormatValidatorFn>(Object.values(inbuiltValidators));
+const inbuiltValidatorFns = new Set<FormatValidatorFn>(Object.values(inbuiltValidators).concat(strictUriValidator));
 
 /** Returns true if `fn` is a known synchronous validator, i.e. one of the built-in format validators. */
 export function isSyncBuiltInFormatValidator(fn: FormatValidatorFn): boolean {
@@ -499,18 +499,12 @@ export function isFormatSupported(name: string, customFormats?: Record<string, F
   return typeof lookupFormat(name, customFormats, false) === 'function';
 }
 
-/** Whether a custom format is registered globally or in `customFormats`, without building the list of names. */
-export function hasRegisteredFormat(customFormats: FormatValidatorsOptions['customFormats']): boolean {
-  for (const name in customValidators) {
-    if (Object.hasOwn(customValidators, name)) {
+/** Whether one of `names` resolves to a format validator that is not a built-in synchronous one. */
+export function namesCustomFormat(names: string[], options: FormatValidatorsOptions): boolean {
+  for (let i = 0; i < names.length; i++) {
+    const fn = resolveFormatValidator(names[i], options);
+    if (fn !== undefined && !isSyncBuiltInFormatValidator(fn)) {
       return true;
-    }
-  }
-  if (customFormats) {
-    for (const name in customFormats) {
-      if (Object.hasOwn(customFormats, name) && customFormats[name] != null) {
-        return true;
-      }
     }
   }
   return false;

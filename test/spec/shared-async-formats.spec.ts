@@ -26,6 +26,47 @@ function setup(options: ZSchemaOptions = {}, later: (value: unknown) => unknown 
   return { calls, validator };
 }
 
+const trimHook: ZSchemaOptions['customValidator'] = (_report, schema, json) => {
+  if ((schema as { title?: string }).title === 'trim') {
+    (json as { name: string }).name = (json as { name: string }).name.trim();
+  }
+};
+
+/** A schema for a binary tree whose nodes each have a value under `v`. */
+const treeOf = (v: object) => ({ type: 'object', properties: { left: { $ref: '#' }, right: { $ref: '#' }, v } });
+
+function tree(depth: number, valueOf: () => unknown): object {
+  const node: Record<string, unknown> = { v: valueOf() };
+  if (depth > 0) {
+    node.left = tree(depth - 1, valueOf);
+    node.right = tree(depth - 1, valueOf);
+  }
+  return node;
+}
+
+/** Registers formats that answer on a timer, and counts the calls made after an earlier call has answered. */
+function timedFormats(validator: ReturnType<typeof setup>['validator'], answers: Record<string, boolean>) {
+  const count = { calls: 0, late: 0 };
+  const state = { answered: false };
+  for (const [name, answer] of Object.entries(answers)) {
+    validator.registerFormat(name, () => {
+      count.calls++;
+      if (state.answered) {
+        count.late++;
+      }
+      return new Promise<boolean>((resolve) => {
+        setTimeout(() => {
+          state.answered = true;
+          resolve(answer);
+        }, 0);
+      });
+    });
+  }
+  return count;
+}
+
+const nested = (levels: number): unknown => (levels === 0 ? 1 : { a: nested(levels - 1) });
+
 const codes = (result: { err?: { details?: Array<{ code: string }> } }) =>
   result.err?.details?.map(({ code }) => code) ?? [];
 
@@ -126,13 +167,7 @@ describe('async formats in shared definitions', () => {
   });
 
   it('checks the value that a customValidator put in place of another', async () => {
-    const { calls, validator } = setup({
-      customValidator: (_report, schema, json) => {
-        if ((schema as { title?: string }).title === 'trim') {
-          (json as { name: string }).name = (json as { name: string }).name.trim();
-        }
-      },
-    });
+    const { calls, validator } = setup({ customValidator: trimHook });
     const data = { name: ' ' };
     // the hook of the first branch runs before the second branch checks the property
     const schema = { $defs, allOf: [{ title: 'trim' }, { properties: { name: top } }] };
@@ -193,6 +228,86 @@ describe('async formats in shared definitions', () => {
     expect(passed).toBe(false);
   });
 
+  it.each([1, 8])(
+    'checks an object again after a customValidator changed its checked grandchild, %i levels',
+    async (levels) => {
+      const seen: string[] = [];
+      const { validator } = setup(
+        {
+          customValidator: (_report, schema, json) => {
+            if ((schema as { title?: string }).title === 'change') {
+              (json as { o: { p: { v: string } } }).o.p.v = 'bad';
+            }
+          },
+        },
+        (value) => {
+          const text = JSON.stringify(value);
+          seen.push(text);
+          return Promise.resolve(!text.includes('bad'));
+        }
+      );
+      const many = manyPaths({ format: 'later' }, levels);
+      const inner = { properties: { o: { properties: { p: many.top } } } };
+      const schema = {
+        $defs: many.$defs,
+        allOf: [inner, { title: 'change' }, { properties: { o: many.top } }],
+      };
+
+      const { valid: passed } = await validator.validate({ o: { p: { v: 'good' } } }, schema);
+      expect(passed).toBe(false);
+      expect(seen).toContain('{"p":{"v":"bad"}}');
+    }
+  );
+
+  it.each([{ breakOnFirstError: true }, { maxErrors: 1 }])(
+    'calls the formats of a whole tree before the first one answers, %j',
+    async (options) => {
+      const validator = ZSchema.create({ async: true, safe: true, ...options });
+      const count = timedFormats(validator, { isA: true, isB: false });
+      let next = 0;
+      const data = tree(6, () => `v${next++}`);
+
+      const { valid: passed } = await validator.validate(
+        data,
+        treeOf({ oneOf: [{ format: 'isA' }, { format: 'isB' }] })
+      );
+      expect(passed).toBe(true);
+      expect(count).toEqual({ calls: 254, late: 0 });
+    }
+  );
+
+  it.each([
+    ['a format', { format: 'throws' }],
+    ['data past maxDataDepth', { $ref: '#/$defs/deep' }],
+  ])('finds all formats at once behind a guess that leads to what %s throws', async (_name, then) => {
+    const validator = ZSchema.create({ async: true, safe: true, maxDataDepth: 10 });
+    const count = timedFormats(validator, { no: false });
+    validator.registerFormat('throws', () => {
+      throw new Error('broken');
+    });
+    const definitions = { deep: { properties: { a: { $ref: '#/$defs/deep' } } } };
+    // oxlint-disable-next-line unicorn/no-thenable -- a JSON Schema keyword
+    const schema = { $defs: definitions, ...treeOf({ if: { format: 'no' }, then }) };
+
+    const { valid: passed } = await validator.validate(
+      tree(6, () => nested(12)),
+      schema
+    );
+    expect(passed).toBe(true);
+    expect(count).toEqual({ calls: 127, late: 0 });
+  });
+
+  it('finds all formats of the unevaluated items behind a guessed error at once', async () => {
+    const validator = ZSchema.create({ async: true, safe: true });
+    const count = timedFormats(validator, { no: false });
+    let next = 0;
+    const data = tree(2, () => [`v${next++}`, `v${next++}`, `v${next++}`]);
+
+    const { valid: passed } = await validator.validate(data, treeOf({ unevaluatedItems: { not: { format: 'no' } } }));
+    expect(passed).toBe(true);
+    expect(count).toEqual({ calls: 21, late: 0 });
+  });
+
   const deep = { properties: { a: { properties: { b: { type: 'number' } } } } };
 
   it.each([
@@ -214,13 +329,7 @@ describe('async formats in shared definitions', () => {
   });
 
   it('gives a format the value that a customValidator has prepared for it', async () => {
-    const { validator } = setup({
-      customValidator: (_report, schema, json) => {
-        if ((schema as { title?: string }).title === 'trim') {
-          (json as { name: string }).name = (json as { name: string }).name.trim();
-        }
-      },
-    });
+    const { validator } = setup({ customValidator: trimHook });
     validator.registerFormat('trimmed', (value: unknown) => {
       if (value !== (value as string).trim()) {
         throw new Error('not trimmed');
@@ -256,15 +365,7 @@ describe('async formats in shared definitions', () => {
     'calls a %s format once for a value that a customValidator put in place',
     async (kind) => {
       const calls: unknown[] = [];
-      const validator = ZSchema.create({
-        async: true,
-        safe: true,
-        customValidator: (_report, schema, json) => {
-          if ((schema as { title?: string }).title === 'trim') {
-            (json as { name: string }).name = (json as { name: string }).name.trim();
-          }
-        },
-      });
+      const validator = ZSchema.create({ async: true, safe: true, customValidator: trimHook });
       const callback = (value: unknown, done: (valid: boolean) => void) => {
         calls.push(value);
         done(true);

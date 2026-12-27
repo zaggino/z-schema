@@ -399,6 +399,15 @@ describe('evaluated keys of definitions shared by many paths', () => {
   });
 });
 
+/** `p1` to `p8` on top of `p0`, each listing the one below twice: enough paths meet for the schema to get reuse marks. */
+const chainToP8 = (): Record<string, unknown> =>
+  Object.fromEntries(
+    Array.from({ length: 8 }, (_, i) => [
+      `p${i + 1}`,
+      { allOf: [{ $ref: `#/$defs/p${i}` }, { $ref: `#/$defs/p${i}` }] },
+    ])
+  );
+
 // `gen` accepts anything by its own anchor; `str` and `num` move its reference to theirs.
 const anchored = (
   allOf: object[],
@@ -425,13 +434,8 @@ const anchored = (
     num: override('num', 'number'),
     p0: {},
     ...extra,
+    ...chainToP8(),
   };
-  // enough paths meet in this chain for the schema to get its reuse marks
-  for (let i = 1; i <= 8; i++) {
-    $defs[`p${i}`] = {
-      allOf: [{ $ref: `#/$defs/p${i - 1}` }, { $ref: `#/$defs/p${i - 1}` }],
-    };
-  }
   return {
     $id: 'http://e/root',
     allOf: [...allOf, { $ref: '#/$defs/p8' }],
@@ -550,12 +554,7 @@ describe('definitions reached under different dynamic scopes', () => {
         num: recursing('num', 2),
         str: recursing('str', 1),
         p0: {},
-        ...Object.fromEntries(
-          Array.from({ length: 8 }, (_, i) => [
-            `p${i + 1}`,
-            { allOf: [{ $ref: `#/$defs/p${i}` }, { $ref: `#/$defs/p${i}` }] },
-          ])
-        ),
+        ...chainToP8(),
       },
     };
     const { validator } = counting('draft2019-09', true);
@@ -596,10 +595,8 @@ describe('definitions reached under different dynamic scopes', () => {
         O: resource('O', 'object'),
         S: resource('S', 'string'),
         p0: at('gen'),
+        ...chainToP8(),
       };
-      for (let i = 1; i <= 8; i++) {
-        $defs[`p${i}`] = { allOf: [{ $ref: `#/$defs/p${i - 1}` }, { $ref: `#/$defs/p${i - 1}` }] };
-      }
       const uses: Record<string, number> = {};
       const schema = {
         $id: 'http://e/root',

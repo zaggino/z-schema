@@ -10,7 +10,7 @@ import { deferToTimer } from './async-tasks.js';
 import { CompiledSchemaCache, hasUnresolvedRef } from './compiled-schema-cache.js';
 import { getValidateError, toValidateError, ValidateError } from './errors.js';
 import { buildFastValidator, isFastValidatorDisabled } from './fast-validator.js';
-import { getSupportedFormats, hasRegisteredFormat } from './format-validators.js';
+import { getSupportedFormats, namesCustomFormat } from './format-validators.js';
 import { VERSION_SCHEMA_URL_MAPPING } from './json-schema-versions.js';
 import { AT_DATA, AT_SCHEMA, childPosition, cloneInputSchema, isInternalKey } from './json-schema.js';
 import { validate as validateJson } from './json-validation.js';
@@ -246,7 +246,8 @@ export class ZSchemaBase {
       };
       markRepeatedNodes(_schema, !isModernDraft(this.options.version));
       const reuses = _schema.__$hasRepeated === true;
-      if (reuses && hasRegisteredFormat(this.options.customFormats)) {
+      const formats = reuses ? _schema.__$formats : undefined;
+      if (formats !== undefined && namesCustomFormat(formats, this.options)) {
         validateSettlingFormats(this, report, _schema, json, limits);
       } else {
         report.startDataValidation(limits, reuses);

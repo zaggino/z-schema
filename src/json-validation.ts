@@ -57,6 +57,7 @@ import {
   isValidationVocabularyEnabled,
   honouredPrefixItems,
   VALIDATION_VOCAB_KEYWORDS,
+  stopsAtError,
 } from './validation/shared.js';
 import { exceededSizeLimit, sizeLimitFlags } from './validation/size-limits.js';
 import {
@@ -384,7 +385,8 @@ function recurseArray(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIntern
   // The count goes down for the loops below whether or not an item is validated; the limit is reached only when
   // one is. With nothing to validate it can be -1 for the length of the loops, where nothing reads it.
   if (report.dataDepthLeft === 0 && arrayDescends(schema, prefixItems)) {
-    report.throwDataDepthExceeded();
+    report.exceedDataDepth();
+    return;
   }
   report.dataDepthLeft--;
   if (prefixItems) {
@@ -496,7 +498,8 @@ function recurseObject(
   // The limit is reached only when a child would be validated: an additionalProperties schema, or a key that
   // "properties" names or a pattern matches. As in recurseArray, the count goes down for the loop either way.
   if (report.dataDepthLeft === 0 && keys.length > 0 && (checkAdditional || anyKeyHasSchema(keys, p, ppCompiled))) {
-    report.throwDataDepthExceeded();
+    report.exceedDataDepth();
+    return;
   }
   report.dataDepthLeft--;
 
@@ -606,6 +609,7 @@ function runCustomValidator(
   if (report.detailMode !== 'eager') {
     report.materializeErrors();
   }
+  report.run.dataEpoch++;
   hook.call(ctx, report, schema, json);
   // the hook may have mutated compiled nodes: invalidate every plan stored so far
   planEpoch++;
@@ -794,7 +798,7 @@ export function validate(
     report.schemaPath.push('type');
     JsonValidators.type(ctx, report, schema, json);
     report.schemaPath.pop();
-    typeFailed = report.errors.length > 0 && ctx.options.breakOnFirstError === true;
+    typeFailed = stopsAtError(ctx, report);
   }
 
   // now iterate all the keys in schema and execute validation methods
@@ -803,8 +807,8 @@ export function validate(
   let deferredUnevaluatedKeys: Array<keyof JsonSchemaAll> | undefined;
   // Captured once; consumed (set to undefined) when chained after a deferred unevaluated* check.
   const configuredHook = typeof ctx.options.customValidator === 'function' ? ctx.options.customValidator : undefined;
-  let hook = report.run.callHook && !typeFailed ? configuredHook : undefined;
-  const exactStop = ctx.options.breakOnFirstError && report.errors.length > 0;
+  let hook = report.run.pass === 'final' && !typeFailed ? configuredHook : undefined;
+  const exactStop = stopsAtError(ctx, report);
   // A value over a size limit of the node skips the content checks and the child validation of the node. Not with a
   // customValidator: it may change the value while the node is validated, so the size comparison made before the
   // keywords run may no longer hold.
@@ -845,7 +849,7 @@ export function validate(
     }
     // every key in the plan has a non-no-op validator
     JsonValidators[key](ctx, report, schema, json);
-    if (report.errors.length && ctx.options.breakOnFirstError) {
+    if (stopsAtError(ctx, report)) {
       break;
     }
     if (i < loopEnd - 1 && report.isSpent()) {
@@ -856,7 +860,7 @@ export function validate(
   }
 
   // the report already has an error and nothing left can change its validity
-  const stopped = spent || (report.errors.length > 0 && ctx.options.breakOnFirstError);
+  const stopped = spent || stopsAtError(ctx, report);
 
   // Run unevaluated* validators after all others have cached their combinator results.
   // If this node's applicators queued async tasks, the check is deferred until they complete.
@@ -934,14 +938,14 @@ function validateUnevaluated(
   json: unknown,
   keys: Array<keyof JsonSchemaAll>
 ) {
-  if (report.errors.length > 0 && ctx.options.breakOnFirstError) {
+  if (stopsAtError(ctx, report)) {
     return;
   }
   for (let i = 0; i < keys.length; i++) {
     const validator = JsonValidators[keys[i]];
     if (validator) {
       validator(ctx, report, schema, json);
-      if (report.errors.length && ctx.options.breakOnFirstError) {
+      if (stopsAtError(ctx, report)) {
         break;
       }
     }

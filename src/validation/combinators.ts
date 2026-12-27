@@ -5,7 +5,7 @@ import type { BuildState, Check } from './fast-shared.js';
 import { Report } from '../report.js';
 import { cacheValidationResult } from './branch-verdicts.js';
 import { ALWAYS_FALSE, ALWAYS_TRUE, expectArray } from './fast-shared.js';
-import { deferOrRunSync, isModernDraft, supportsIfThenElse } from './shared.js';
+import { deferOrRunSync, isModernDraft, stopsAtError, supportsIfThenElse } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // allOf
@@ -15,7 +15,7 @@ export function allOfValidator(ctx: ZSchemaBase, report: Report, schema: JsonSch
   // http://json-schema.org/latest/json-schema-validation.html#rfc.section.5.5.3.2
   for (let i = 0; i < schema.allOf!.length; i++) {
     const validateResult = ctx._jsonValidate(report, schema.allOf![i], json);
-    if (ctx.options.breakOnFirstError && !validateResult) {
+    if (!validateResult && stopsAtError(ctx, report)) {
       break;
     }
   }

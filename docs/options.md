@@ -56,7 +56,7 @@ const validator = ZSchema.create({
 
 ## asyncTimeout
 
-Defines a total time limit in milliseconds for all async work in one validation (such as async format validators, including those inside applicators like `anyOf` or `if`) before validation fails with an `ASYNC_TIMEOUT` error. In the `ASYNC_TIMEOUT` message, `{0}` is the number of pending top-level tasks.
+Defines a total time limit in milliseconds for all async work in one validation (such as async format validators, including those inside applicators like `anyOf` or `if`) before validation fails with an `ASYNC_TIMEOUT` error. In the `ASYNC_TIMEOUT` message, `{0}` is the number of pending top-level tasks. The async formats of a schema with shared subschemas count as one task.
 
 Values are clamped to the range `[0, 60 000]` during option normalization to prevent resource exhaustion (CWE-400). Any value above `60 000` is silently reduced to `60 000`.
 
@@ -456,7 +456,7 @@ What to rely on:
 - If a custom validator changes a value, an earlier result for that value stands.
 - Changing the schema from a custom validator is not supported for shared subschemas.
 - Once a validation has used up its error-detail budget (see [`maxErrors`](#maxerrors)), `report.errors` of a branch can hold placeholder entries with the code `JSON_OBJECT_VALIDATION_FAILED`.
-- When a schema has shared subschemas and custom formats are registered, a custom validator runs after the async formats have settled. The synchronous custom formats are then called in one more pass.
+- When a schema has shared subschemas and names a custom format, a custom validator runs after the async formats have settled. The synchronous custom formats are then called in one more pass.
 - It is also called while the schema itself is validated: `schema` is then a node of the meta-schema and `json` a part of your schema. Key the change on a keyword of your own (`trim` in the example), so that it only applies to your data.
 
 Testing it:

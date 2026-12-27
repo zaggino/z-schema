@@ -58,6 +58,7 @@ src/                  # Library source (TypeScript, ESM)
     object.ts         # properties, patternProperties, additionalProperties, required, etc.
     combinators.ts    # allOf, anyOf, oneOf, not, if/then/else validators
     unevaluated.ts    # unevaluatedItems/unevaluatedProperties validators and evaluated-annotation collection (collectEvaluated)
+    branch-verdicts.ts # Which anyOf/oneOf/if/contains branches passed for a value, kept for the collection of evaluated properties and items
     ref.ts            # $dynamicRef/$recursiveRef resolution helpers, legacy $ref chain walker (walkLegacyRef)
     result-reuse.ts   # Reuse of results for repeated subschemas: memo entry, lookup and store helpers, and the maxRepeatedChecks count
     settle-formats.ts # Passes that settle async formats before the final validation of a schema with repeated subschemas

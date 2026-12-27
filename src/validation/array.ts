@@ -139,7 +139,8 @@ export function containsValidator(ctx: ZSchemaBase, report: Report, schema: Json
   if (json.length > 0) {
     // Sub-reports inherit the depth left when they are created, so the level is entered first.
     if (report.dataDepthLeft === 0) {
-      report.throwDataDepthExceeded();
+      report.exceedDataDepth();
+      return;
     }
     report.dataDepthLeft--;
     for (let idx = 0; idx < json.length; idx++) {

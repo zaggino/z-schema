@@ -1,6 +1,6 @@
 import type { FormatValidatorFn } from '../format-validators.js';
 import type { JsonSchemaInternal } from '../json-schema-versions.js';
-import type { ValidationLimits } from '../report.js';
+import type { ValidationLimits, ValidationPass, ValidationRun } from '../report.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
 
 import { Report } from '../report.js';
@@ -9,15 +9,29 @@ import { Report } from '../report.js';
 export type FormatTask = (done: (result: unknown) => void) => void;
 
 /**
- * What is known about a format and a value: passed or not, what the format threw, or a task that is shared by the last
- * pass; `undefined` while a pass waits for it.
+ * What is known about a format and a value: passed or not, what the format threw, that a pass waits for it, or a task
+ * that is shared by the final pass. `since` is the value of `FormatResults.clock` when the format was asked.
  */
-export type FormatOutcome = boolean | { readonly thrown: unknown } | FormatTask | undefined;
+export type FormatOutcome =
+  | { readonly kind: 'settled'; readonly valid: boolean; readonly since: number }
+  | { readonly kind: 'thrown'; readonly error: unknown; readonly since: number }
+  | { readonly kind: 'waiting'; readonly since: number }
+  | { readonly kind: 'shared'; readonly task: FormatTask; readonly since: number };
 
 interface PendingFormat {
   readonly byValue: Map<unknown, FormatOutcome>;
   readonly json: unknown;
+  readonly since: number;
   readonly task: FormatTask;
+}
+
+/** A shallow copy of an object or array, and when it was last seen to differ from its copy. */
+interface ContentRecord {
+  keys: string[];
+  values: unknown[];
+  changedAt: number;
+  /** `ValidationRun.dataEpoch` when the object and everything below it was last compared. */
+  comparedAt: number;
 }
 
 /**
@@ -27,13 +41,167 @@ interface PendingFormat {
  */
 export interface FormatResults {
   readonly outcomes: Map<FormatValidatorFn, Map<unknown, FormatOutcome>>;
-  /** What the current pass has to wait for; `undefined` in the last pass with a `customValidator`, which queues tasks. */
-  pending: PendingFormat[] | undefined;
+  /** What the next round has to wait for. */
+  pending: PendingFormat[];
   /**
-   * The content, as JSON, of each object or array when its outcomes were asked for; only with a `customValidator`, which
-   * may change them in place. `undefined` for a value that JSON cannot hold.
+   * The objects and arrays that async formats were asked about, with everything below them; only with a
+   * `customValidator`, which may change them in place.
    */
-  readonly contents: Map<object, string | undefined> | undefined;
+  readonly records: Map<object, ContentRecord> | undefined;
+  /** Counts the changes found, to order them against the outcomes. */
+  clock: number;
+}
+
+function copyValues(value: object, keys: string[]): unknown[] {
+  const values: unknown[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    values.push((value as Record<string, unknown>)[keys[i]]);
+  }
+  return values;
+}
+
+function differs(value: object, keys: string[], record: ContentRecord): boolean {
+  if (keys.length !== record.keys.length) {
+    return true;
+  }
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i] !== record.keys[i] || !Object.is((value as Record<string, unknown>)[keys[i]], record.values[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Records `root` and everything below it, and returns when the latest change below it was seen. With `compare`, the
+ * records that exist are brought up to date; without, they and what is below them are left as they are. An explicit
+ * stack and a visited set keep deep and cyclic data off the call stack. `Infinity` when the data cannot be read.
+ */
+function walkContent(formats: FormatResults, root: object, compare: boolean, dataEpoch: number): number {
+  const records = formats.records!;
+  const visited = new Set<object>([root]);
+  const stack: object[] = [root];
+  let latest = 0;
+  try {
+    while (stack.length > 0) {
+      const value = stack.pop()!;
+      let record = records.get(value);
+      if (record === undefined) {
+        const keys = Object.keys(value);
+        record = { keys, values: copyValues(value, keys), changedAt: 0, comparedAt: dataEpoch };
+        records.set(value, record);
+      } else if (compare) {
+        record.comparedAt = dataEpoch;
+        const keys = Object.keys(value);
+        if (differs(value, keys, record)) {
+          record.keys = keys;
+          record.values = copyValues(value, keys);
+          record.changedAt = ++formats.clock;
+        }
+      } else {
+        continue;
+      }
+      if (record.changedAt > latest) {
+        latest = record.changedAt;
+      }
+      const { values } = record;
+      for (let i = 0; i < values.length; i++) {
+        const child = values[i];
+        if (typeof child === 'object' && child !== null && !visited.has(child)) {
+          visited.add(child);
+          stack.push(child);
+        }
+      }
+    }
+  } catch {
+    // some records may not have been compared
+    formats.clock++;
+    return Infinity;
+  }
+  return latest;
+}
+
+/**
+ * The outcome of `format` for `json`, when there is one. In the final pass, an object that has changed since the format
+ * was asked about it has none.
+ */
+export function knownOutcome(run: ValidationRun, format: FormatValidatorFn, json: unknown): FormatOutcome | undefined {
+  const { formats } = run;
+  if (formats === undefined) {
+    return undefined;
+  }
+  const byValue = formats.outcomes.get(format);
+  const outcome = byValue?.get(json);
+  if (
+    outcome === undefined ||
+    run.pass !== 'final' ||
+    formats.records === undefined ||
+    typeof json !== 'object' ||
+    json === null
+  ) {
+    return outcome;
+  }
+  if (formats.clock === outcome.since && formats.records.get(json)?.comparedAt === run.dataEpoch) {
+    // no user code has run since the last comparison, and that found no change
+    return outcome;
+  }
+  if (walkContent(formats, json, true, run.dataEpoch) > outcome.since) {
+    byValue!.delete(json);
+    return undefined;
+  }
+  return outcome;
+}
+
+/** A task that runs `task` when first run and shares the result with every later run. */
+function onceTask(task: FormatTask): FormatTask {
+  let settled: Promise<boolean> | undefined;
+  return (done) => {
+    if (settled === undefined) {
+      let settle!: (valid: boolean) => void;
+      const promise = new Promise<boolean>((resolve) => {
+        settle = resolve;
+      });
+      task((result) => {
+        settle(result === true);
+      });
+      settled = promise;
+    }
+    void settled.then(done);
+  };
+}
+
+/**
+ * Takes a call of an async format that has no known outcome. Returns the task that the caller has to queue, or
+ * `undefined` when the pass has taken it, to settle it before the next round.
+ */
+export function recordTask(
+  run: ValidationRun,
+  format: FormatValidatorFn,
+  json: unknown,
+  task: FormatTask
+): FormatTask | undefined {
+  const { formats } = run;
+  if (formats === undefined) {
+    return task;
+  }
+  const final = run.pass === 'final';
+  if (formats.records !== undefined && typeof json === 'object' && json !== null) {
+    walkContent(formats, json, final, run.dataEpoch);
+  }
+  let byValue = formats.outcomes.get(format);
+  if (byValue === undefined) {
+    byValue = new Map();
+    formats.outcomes.set(format, byValue);
+  }
+  const since = formats.clock;
+  if (!final) {
+    byValue.set(json, { kind: 'waiting', since });
+    formats.pending.push({ byValue, json, since, task });
+    return undefined;
+  }
+  const shared = onceTask(task);
+  byValue.set(json, { kind: 'shared', task: shared, since });
+  return shared;
 }
 
 /** Runs every task and calls `done` once all of them have an outcome. */
@@ -47,44 +215,15 @@ function settleAll(pending: PendingFormat[], done: (result: unknown) => void): v
   };
   for (let i = 0; i < pending.length; i++) {
     const entry = pending[i];
+    const { since } = entry;
     try {
       entry.task((result) => {
-        settle(entry, result === true);
+        settle(entry, { kind: 'settled', valid: result === true, since });
       });
     } catch (error) {
       // counts only if a later pass still asks for the value
-      settle(entry, { thrown: error });
+      settle(entry, { kind: 'thrown', error, since });
     }
-  }
-}
-
-function contentOf(value: object): string | undefined {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Notes the content of `json`. In the last pass, drops what is known about it when a `customValidator` has changed it
- * since, or may have.
- */
-export function noteContent({ outcomes, contents, pending }: FormatResults, json: unknown): void {
-  if (contents === undefined || typeof json !== 'object' || json === null) {
-    return;
-  }
-  const content = contentOf(json);
-  if (content !== undefined && content === contents.get(json)) {
-    return;
-  }
-  contents.set(json, content);
-  if (pending !== undefined) {
-    // no hook has run yet
-    return;
-  }
-  for (const byValue of outcomes.values()) {
-    byValue.delete(json);
   }
 }
 
@@ -99,10 +238,31 @@ function validateWith(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIntern
   }
 }
 
+/** Gives `report` the run of one pass. A search only decides validity and has no error limits. */
+function startPass(
+  report: Report,
+  pass: ValidationPass,
+  formats: FormatResults,
+  repeatedChecks: number,
+  limits: ValidationLimits
+): void {
+  if (pass === 'search') {
+    report.startDataValidation({ ...limits, maxErrors: Infinity }, true);
+    report.detailMode = 'validity';
+  } else {
+    report.startDataValidation(limits, true);
+  }
+  report.run.pass = pass;
+  report.run.formats = formats;
+  report.run.repeatedChecks = repeatedChecks;
+}
+
 /**
- * Validates data against a schema with repeated subschemas while custom formats are registered. Queued as tasks, async
- * formats would leave no result to reuse, so they are settled first: a pass that meets an unsettled one is dropped and
- * run again once all of them have settled. A `customValidator` runs in the last pass only.
+ * Validates data against a schema with repeated subschemas that names a custom format. Queued as tasks, async formats
+ * would leave no result to reuse, so they are settled first, in rounds. A round starts with a trial pass, where an
+ * unsettled format counts as passing. When it met one, it is dropped and another round runs once all pending formats
+ * have settled. A trial that may have stopped early on such a guess is followed by a search, so that one round finds
+ * all formats that can be reached. A `customValidator` runs in the final pass only.
  */
 export function validateSettlingFormats(
   ctx: ZSchemaBase,
@@ -112,18 +272,21 @@ export function validateSettlingFormats(
   limits: ValidationLimits
 ): void {
   const hasHook = typeof ctx.options.customValidator === 'function';
-  const formats: FormatResults = { outcomes: new Map(), pending: [], contents: hasHook ? new Map() : undefined };
+  const formats: FormatResults = {
+    outcomes: new Map(),
+    pending: [],
+    records: hasHook ? new Map() : undefined,
+    clock: 0,
+  };
   let repeatedChecks = 0;
+  let waited = false;
 
-  const runPass = (): void => {
+  const guess = (kind: 'trial' | 'search') => {
     // a report of its own, so nothing of a dropped pass stays behind
     const pass = new Report(report.options, report.validateOptions);
     pass.rootSchema = report.rootSchema;
     pass.json = report.json;
-    pass.startDataValidation(limits, true);
-    pass.run.formats = formats;
-    pass.run.callHook = !hasHook;
-    pass.run.repeatedChecks = repeatedChecks;
+    startPass(pass, kind, formats, repeatedChecks, limits);
     let failure: { readonly error: unknown } | undefined;
     try {
       validateWith(ctx, pass, schema, json);
@@ -136,25 +299,31 @@ export function validateSettlingFormats(
       // the limit holds for all passes together
       throw failure.error;
     }
-    const { pending } = formats;
-    if (pending !== undefined && pending.length > 0) {
-      // what the pass found or threw rests on guesses
+    return { pass, failure };
+  };
+
+  const runRound = (): void => {
+    const { pass, failure } = guess('trial');
+    if (formats.pending.length > 0) {
+      // what the trial found or threw rests on guesses
+      if (failure !== undefined || ctx.options.breakOnFirstError || pass.run.built >= pass.run.limit) {
+        guess('search');
+      }
+      const { pending } = formats;
       formats.pending = [];
+      waited = true;
       report.addAsyncTaskWithPath(
         (done: (result: unknown) => void) => {
           settleAll(pending, done);
         },
         [],
-        runPass
+        runRound
       );
       return;
     }
     if (hasHook) {
-      // the pass ran without the hook, so its result, a failure included, does not count
-      formats.pending = undefined;
-      report.startDataValidation(limits, true);
-      report.run.formats = formats;
-      report.run.repeatedChecks = repeatedChecks;
+      // the trial ran without the hook, so its result, a failure included, does not count
+      startPass(report, 'final', formats, waited ? repeatedChecks : 0, limits);
       validateWith(ctx, report, schema, json);
       return;
     }
@@ -162,11 +331,10 @@ export function validateSettlingFormats(
       throw failure.error;
     }
     // tasks of the schema phase may have added errors, which stay in front
-    const { errors } = report;
-    report.errors = errors.concat(pass.errors);
+    report.errors = report.errors.concat(pass.errors);
     report.errorCount += pass.errorCount;
     report.truncations += pass.truncations;
     report.commonErrorMessage = pass.commonErrorMessage;
   };
-  runPass();
+  runRound();
 }

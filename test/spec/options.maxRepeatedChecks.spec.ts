@@ -76,7 +76,50 @@ const asyncError = async (options: ZSchemaOptions, data: unknown, schema: JsonSc
 const run = (maxRepeatedChecks: number) =>
   asyncError({ maxRepeatedChecks, customValidator: queueTask }, DATA, manyWays());
 
+/** The smallest `maxRepeatedChecks` under which a validation with a `customValidator` does not reach the limit. */
+const smallestLimit = (node: object, options: ZSchemaOptions = {}) => {
+  for (let limit = 0; limit < 1000; limit++) {
+    const validator = ZSchema.create({
+      ...COUNTED,
+      ...options,
+      safe: true,
+      maxRepeatedChecks: limit,
+      customValidator: () => {},
+    });
+    const { err } = validator.validate(DATA, manyWays(node));
+    if (!codes(err)?.includes(CODE)) {
+      return limit;
+    }
+  }
+  throw new Error('no limit is high enough');
+};
+
+/** How often a validation with a `customValidator` reads a property of the data. */
+const readsWith = (extra: ZSchemaOptions) => {
+  let reads = 0;
+  const data = {
+    get a() {
+      reads++;
+      return {};
+    },
+  };
+  ZSchema.create({ ...extra, safe: true, customValidator: () => {} }).validate(data, manyWays());
+  return reads;
+};
+
 describe('maxRepeatedChecks', () => {
+  it('is not affected by a registered format that the schema does not name', () => {
+    const options = { customFormats: { unused: () => true } };
+    expect(smallestLimit({ required: ['b'] }, options)).toBe(smallestLimit({ required: ['b'] }));
+    expect(readsWith(options)).toBe(readsWith({}));
+  });
+
+  it('does not count the pass before the customValidator one for a custom format', () => {
+    const options = { customFormats: { mine: () => true } };
+
+    expect(smallestLimit({ required: ['b'], format: 'mine' }, options)).toBe(smallestLimit({ required: ['b'] }));
+  });
+
   it('allows as many repeats as the limit and ends the validation at one more', () => {
     const at = ZSchema.create({ ...COUNTED, safe: true, maxRepeatedChecks: 1 }).validate(DATA, ONE_REPEAT);
     expect(codes(at.err)).not.toContain(CODE);

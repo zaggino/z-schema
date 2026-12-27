@@ -5,6 +5,7 @@ import type { ResolvedAnchors } from './ref.js';
 
 import { getId } from '../json-schema.js';
 import { anchorsHold, replayAnchorReads, resolvedAnchorsSince, sameAnchors } from './ref.js';
+import { stopsAtError } from './shared.js';
 
 /** The result of validating one data value against one repeated subschema, with the state the result depends on. */
 interface ResultMemoEntry {
@@ -79,7 +80,7 @@ function deferredTaskCount(report: Report): number {
  * no annotations, so for such a run it does not matter whether `json` is the unevaluated instance.
  */
 function runKind(ctx: ZSchemaBase, report: Report, json: unknown): RunKind {
-  if (ctx.options.breakOnFirstError && report.errors.length > 0) {
+  if (stopsAtError(ctx, report)) {
     return 'stopped';
   }
   return report.__$unevaluatedInstance === json ? 'unevaluated' : 'full';

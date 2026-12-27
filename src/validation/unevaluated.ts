@@ -312,7 +312,8 @@ function collectFromNode(
         if (passed === undefined) {
           if (!entered) {
             if (report.dataDepthLeft === 0) {
-              report.throwDataDepthExceeded();
+              report.exceedDataDepth();
+              break;
             }
             report.dataDepthLeft--;
             entered = true;
@@ -542,7 +543,8 @@ export function unevaluatedItemsValidator(ctx: ZSchemaBase, report: Report, sche
       }
       if (!entered) {
         if (report.dataDepthLeft === 0) {
-          report.throwDataDepthExceeded();
+          report.exceedDataDepth();
+          break;
         }
         report.dataDepthLeft--;
         entered = true;
@@ -552,7 +554,13 @@ export function unevaluatedItemsValidator(ctx: ZSchemaBase, report: Report, sche
       if (subReport.errors.length > 0) {
         report.dataDepthLeft++;
         report.addError('ARRAY_UNEVALUATED_ITEMS', undefined, undefined, schema, 'unevaluatedItems');
-        return;
+        const { formats } = report.run;
+        if (formats === undefined || formats.pending.length === 0) {
+          return;
+        }
+        // this pass is dropped, so it looks for formats in the other items too
+        report.dataDepthLeft--;
+        continue;
       }
       if (subReport.asyncTasks.length > 0) {
         if (pendingReports === undefined) {
@@ -648,7 +656,8 @@ export function unevaluatedPropertiesValidator(
       }
       if (!entered) {
         if (report.dataDepthLeft === 0) {
-          report.throwDataDepthExceeded();
+          report.exceedDataDepth();
+          break;
         }
         report.dataDepthLeft--;
         entered = true;
