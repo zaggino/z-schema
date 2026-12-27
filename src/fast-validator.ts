@@ -10,7 +10,7 @@ import type {
 import type { ZSchemaBase } from './z-schema-base.js';
 
 import { isInternalKey } from './json-schema.js';
-import { markRepeatedRecursiveNodes } from './schema-graph.js';
+import { markRepeatedNodes } from './schema-graph.js';
 import {
   compileContains,
   compileItemKeywords,
@@ -170,7 +170,7 @@ interface DriverState extends BuildState {
 }
 
 /**
- * Wraps the check of a repeated recursive subschema (see `schema-graph.ts`) so a second branch that reaches it with
+ * Wraps the check of a repeated subschema (see `schema-graph.ts`) so a second branch that reaches it with
  * the same value reuses the earlier result, for an object or array only at the same remaining data depth. Results
  * live in `run.memo`, which holds them for one run only.
  */
@@ -293,7 +293,7 @@ export function buildFastValidator(schema: JsonSchemaInternal, ctx: ZSchemaBase)
     compileChild: (child) => compileNode(state, child),
   };
   try {
-    markRepeatedRecursiveNodes(schema);
+    markRepeatedNodes(schema);
     const built = compileNode(state, schema);
     // A collector would evaluate an impure (custom) check twice, where the interpreter reuses its first result.
     return state.notes.customFormat && state.notes.rechecks ? undefined : { check: built, depth: run };

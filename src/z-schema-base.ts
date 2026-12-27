@@ -17,7 +17,7 @@ import { validate as validateJson } from './json-validation.js';
 import { Report } from './report.js';
 import { prepareRemoteSchema, SchemaCache } from './schema-cache.js';
 import { SchemaCompiler } from './schema-compiler.js';
-import { markRepeatedRecursiveNodes } from './schema-graph.js';
+import { markRepeatedNodes } from './schema-graph.js';
 import { SchemaValidator } from './schema-validator.js';
 import { deepClone } from './utils/clone.js';
 import { sortedKeys } from './utils/json.js';
@@ -235,7 +235,7 @@ export class ZSchemaBase {
         resolveMaxErrors(this.options.maxErrors),
         resolveMaxDataDepth(this.options.maxDataDepth)
       );
-      markRepeatedRecursiveNodes(_schema);
+      markRepeatedNodes(_schema);
       validateJson(this, report, _schema, json);
       if (!callback) {
         // With a callback, `processAsyncTasks` ends the run once the tasks have settled. A throw needs no release:

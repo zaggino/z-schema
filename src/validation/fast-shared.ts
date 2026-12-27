@@ -43,7 +43,7 @@ export interface DataDepthRun {
   left: number;
   readonly limit: number;
   /**
-   * Results of repeated recursive subschemas for the running validation, by schema node and then by data value.
+   * Results of repeated subschemas for the running validation, by schema node and then by data value.
    * `_fastAccepts` sets it aside for each call and restores it afterwards, so the data is released when the call ends.
    */
   memo: Map<object, Map<unknown, MemoizedResult>> | undefined;

@@ -206,9 +206,9 @@ export interface ZSchemaInternalProperties {
   __$schemaResolved?: unknown;
   __$validated?: boolean;
   __$validationOptions?: ZSchemaOptions;
-  /** Set by `markRepeatedRecursiveNodes`: reuse of results is attempted at this node. */
+  /** Set by `markRepeatedNodes`: reuse of results is attempted at this node. */
   __$repeated?: boolean;
-  /** Set on a root once `markRepeatedRecursiveNodes` has walked it. */
+  /** Set on a root once `markRepeatedNodes` has walked it. */
   __$graphMarked?: boolean;
 }
 

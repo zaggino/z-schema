@@ -3,7 +3,7 @@ import type { Report } from '../report.js';
 import type { ZSchemaBase } from '../z-schema-base.js';
 
 /**
- * The result of validating one data value against one repeated recursive subschema, with the state the result
+ * The result of validating one data value against one repeated subschema, with the state the result
  * depends on.
  *
  * @internal

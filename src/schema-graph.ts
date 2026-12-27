@@ -6,10 +6,10 @@ import { isObject } from './utils/what-is.js';
 /**
  * Marks the subschemas of a compiled schema where reusing a result within one validation can pay off.
  *
- * A "repeated recursive subschema" is a schema object that two or more edges inside one reference cycle lead to
- * (edges are applicator keywords and resolved references). The cycle makes the data nesting unbounded, and the second
- * edge is a merge point where two branches can ask the same question of the same data value. A schema that is not
- * recursive, or is recursive along a single path, gets no mark, so the plain validation path pays nothing.
+ * Edges are applicator keywords and resolved references. A node is marked when two or more edges from inside its own
+ * reference cycle lead to it: the cycle leaves the data nesting unbounded, and the second edge is a merge point where
+ * two branches can ask the same question of the same data value. When the paths from the root to the nodes far
+ * outnumber the nodes, every node with two or more incoming edges is marked, in a cycle or not.
  *
  * Marks only choose where reuse is attempted. Validation results never depend on them: a missing mark loses some
  * reuse and an extra mark costs one lookup, and both leave validity and error details unchanged.
@@ -20,6 +20,13 @@ interface Graph {
   readonly nodes: JsonSchemaInternal[];
   readonly edges: number[][];
 }
+
+// Up to this many paths per node the visits of one value stay linear in the schema size, so lookups would only cost
+// time.
+const SHARED_PATH_FACTOR = 16;
+
+// Keeps the path sums exact integers.
+const MAX_PATHS = 2 ** 40;
 
 const REF_TARGET_KEYS = ['__$refResolved', '__$recursiveRefResolved', '__$dynamicRefResolved'] as const;
 
@@ -153,30 +160,87 @@ function stronglyConnected(edges: number[][]): number[] {
   return component;
 }
 
+/** The number of paths from the root to all nodes, counting every path inside a reference cycle as one. */
+function countPaths(edges: number[][], component: number[]): number {
+  // a component is numbered after all components it reaches, so descending numbers are a topological order
+  const order = Array.from<number>({ length: edges.length });
+  for (let i = 0; i < order.length; i++) {
+    order[i] = i;
+  }
+  order.sort((a, b) => component[b] - component[a]);
+  // the root is node 0, and its component reaches all others
+  const paths: number[] = Array.from<number>({ length: component[0] + 1 }).fill(0);
+  paths[component[0]] = 1;
+  let total = 0;
+  for (let i = 0; i < order.length; i++) {
+    const from = order[i];
+    const own = component[from];
+    total += paths[own];
+    const out = edges[from];
+    for (let j = 0; j < out.length; j++) {
+      const to = component[out[j]];
+      if (to !== own) {
+        paths[to] = Math.min(paths[to] + paths[own], MAX_PATHS);
+      }
+    }
+  }
+  return total;
+}
+
 /**
- * Sets `__$repeated` on every repeated recursive subschema reachable from `root` (see the module comment). Runs
+ * A legacy-draft `$ref` chain is followed to its final target, which is where the mark is read, so the targets along
+ * the chain of a marked node are marked too.
+ */
+function markRefChain(node: JsonSchemaInternal): void {
+  let current = node;
+  while (current.$ref !== undefined) {
+    const next = current.__$refResolved;
+    if (!isObject(next) || next.__$repeated === true) {
+      return;
+    }
+    next.__$repeated = true;
+    current = next;
+  }
+}
+
+/**
+ * Sets `__$repeated` on the subschemas reachable from `root` where reuse can pay off (see the module comment). Runs
  * once per root object: the root carries `__$graphMarked` afterwards. Iterative, so a deep schema cannot overflow
  * the stack.
  * @param root - A compiled schema whose references are resolved.
  */
-export function markRepeatedRecursiveNodes(root: JsonSchemaInternal | boolean): void {
+export function markRepeatedNodes(root: JsonSchemaInternal | boolean): void {
   if (!isObject(root) || root.__$graphMarked === true) {
     return;
   }
   const { nodes, edges } = collectGraph(root);
   const component = stronglyConnected(edges);
+  const inDegree: number[] = Array.from<number>({ length: nodes.length }).fill(0);
   const cycleInDegree: number[] = Array.from<number>({ length: nodes.length }).fill(0);
+  let merges = false;
   for (let from = 0; from < nodes.length; from++) {
     const out = edges[from];
     for (let j = 0; j < out.length; j++) {
+      merges = ++inDegree[out[j]] >= 2 || merges;
       if (component[out[j]] === component[from]) {
         cycleInDegree[out[j]]++;
       }
     }
   }
+  // without a node that two edges lead to there is nothing to mark, whatever the number of paths
+  if (!merges) {
+    root.__$graphMarked = true;
+    return;
+  }
+  const shared = countPaths(edges, component) > SHARED_PATH_FACTOR * nodes.length;
   for (let i = 0; i < nodes.length; i++) {
-    if (cycleInDegree[i] >= 2) {
+    if (cycleInDegree[i] >= 2 || (shared && inDegree[i] >= 2)) {
       nodes[i].__$repeated = true;
+    }
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i].__$repeated === true) {
+      markRefChain(nodes[i]);
     }
   }
   root.__$graphMarked = true;

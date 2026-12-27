@@ -291,6 +291,17 @@ const describeChildWorkDone = (extra: ZSchemaOptions = {}) => {
   });
 };
 
+// The filter schema with every reference to Filter going through a definition that only references it.
+const aliasedFilterSchema = () => {
+  const base = legacyFilterSchema('anyOf', { enum: ['and', 'or'], format: 'count' });
+  const { definitions } = base as unknown as { definitions: Record<string, unknown> };
+  const json = JSON.stringify(definitions).replaceAll('#/definitions/Filter', '#/definitions/Alias');
+  return {
+    $ref: '#/definitions/Alias',
+    definitions: { ...(JSON.parse(json) as object), Alias: { $ref: '#/definitions/Filter' } },
+  };
+};
+
 describe('recursive schemas with repeated subschemas', () => {
   for (const keyword of KEYWORDS) {
     describe(keyword, () => {
@@ -832,6 +843,24 @@ describe('recursive schemas with repeated subschemas', () => {
         );
       });
     }
+  });
+
+  describe('an alias definition between draft-07 references', () => {
+    it.each([6, 8, 10])(
+      'checks each of %i levels a bounded number of times',
+      (depth) => {
+        const { seen, validator } = countingValidator({ version: 'draft-07' });
+        const viaAlias = aliasedFilterSchema();
+
+        for (let run = 0; run < 2; run++) {
+          seen.length = 0;
+          expect(validator.validate(nest(depth, validTerm), viaAlias).valid).toBe(true);
+          expect(seen.length).toBeGreaterThan(0);
+          expect(seen.length).toBeLessThanOrEqual(10 * depth);
+        }
+      },
+      SLOW
+    );
   });
 
   it('calls a custom validator the same number of times behind draft-07 references', () => {
