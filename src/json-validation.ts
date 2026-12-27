@@ -711,15 +711,17 @@ export function validate(
   }
 
   // Legacy drafts move to the `$ref` target below without calling `validate` for it, so its mark is read here.
-  const legacyRef = schema.$ref !== undefined && !isModernDraft(ctx.options.version);
-  const legacyTarget = legacyRef ? walkLegacyRef(schema) : undefined;
-  if (
-    legacyTarget !== schema &&
-    isResolvedLegacyTarget(legacyTarget) &&
-    legacyTarget.__$repeated === true &&
-    canReuse(ctx, report)
-  ) {
-    return validateRepeatedTarget(ctx, report, schema, legacyTarget, json);
+  let legacyTarget: ReturnType<typeof walkLegacyRef>;
+  if (schema.$ref !== undefined && !isModernDraft(ctx.options.version)) {
+    legacyTarget = walkLegacyRef(schema);
+    if (
+      legacyTarget !== schema &&
+      isResolvedLegacyTarget(legacyTarget) &&
+      legacyTarget.__$repeated === true &&
+      canReuse(ctx, report)
+    ) {
+      return validateRepeatedTarget(ctx, report, schema, legacyTarget, json);
+    }
   }
 
   const asyncTasksBefore = report.asyncTasks.length;
