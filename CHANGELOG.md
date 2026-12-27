@@ -1,5 +1,12 @@
 # Changelog
 
+## [12.10.0](https://github.com/zaggino/z-schema/compare/v12.9.3...v12.10.0) (2026-12-27)
+
+
+### Features
+
+* limit repeated checks and reuse results with hooks and async formats ([#607](https://github.com/zaggino/z-schema/issues/607)) ([a930f57](https://github.com/zaggino/z-schema/commit/a930f572255af591a3b4089dd375cf7a7c42b35c))
+
 ## [12.9.3](https://github.com/zaggino/z-schema/compare/v12.9.2...v12.9.3) (2026-12-27)
 
 
