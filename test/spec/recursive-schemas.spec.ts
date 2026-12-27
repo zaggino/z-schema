@@ -1,3 +1,5 @@
+import type { ZSchemaOptions } from '../../src/z-schema-options.ts';
+
 import { ZSchema } from '../../src/z-schema.ts';
 
 interface DetailLike {
@@ -39,25 +41,35 @@ const node = (properties: Record<string, unknown>) => ({
 
 const DEFAULT_OP = { enum: ['and', 'or'] };
 
-const filterSchema = (keyword: Keyword, groupOp: Record<string, unknown> = DEFAULT_OP) => {
-  const filters = { type: 'array', items: { $ref: '#/$defs/Filter' } };
+const filterSchema = (
+  keyword: Keyword,
+  groupOp: Record<string, unknown> = DEFAULT_OP,
+  defs: '$defs' | 'definitions' = '$defs'
+) => {
+  const ref = (name: string) => ({ $ref: `#/${defs}/${name}` });
+  const filters = { type: 'array', items: ref('Filter') };
   return {
-    $ref: '#/$defs/Filter',
-    $defs: {
-      Filter: { [keyword]: [{ $ref: '#/$defs/Group' }, { $ref: '#/$defs/Negation' }, { $ref: '#/$defs/Term' }] },
+    ...ref('Filter'),
+    [defs]: {
+      Filter: { [keyword]: [ref('Group'), ref('Negation'), ref('Term')] },
       Group: node({ op: groupOp, filters }),
       Negation: node({ negate: { type: 'boolean' }, filters }),
       Term: node({ field: { type: 'string' }, value: { type: 'string' } }),
     },
-  };
+  } as { $ref: string; $defs: Record<string, unknown> };
 };
 
+// Schema objects parsed from JSON are all distinct, where the literal above shares `filters` between two branches.
+const legacyFilterSchema = (keyword: Keyword, groupOp: Record<string, unknown> = DEFAULT_OP) =>
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- structuredClone keeps shared objects shared
+  JSON.parse(JSON.stringify(filterSchema(keyword, groupOp, 'definitions'))) as ReturnType<typeof filterSchema>;
+
 // The same filter without any $ref. The bottom level admits no children, so data must be shallower than `levels`.
-const inlinedFilterSchema = (keyword: Keyword, levels: number): Record<string, unknown> => {
+const inlinedFilterSchema = (keyword: Keyword, levels: number, bottom: unknown = false): Record<string, unknown> => {
   const term = node({ field: { type: 'string' }, value: { type: 'string' } });
   let filter: Record<string, unknown> | undefined;
   for (let level = 0; level <= levels; level++) {
-    const filters = { type: 'array', items: level === 0 ? false : filter };
+    const filters = { type: 'array', items: level === 0 ? bottom : filter };
     filter = {
       [keyword]: [node({ op: { enum: ['and', 'or'] }, filters }), node({ negate: { type: 'boolean' }, filters }), term],
     };
@@ -85,6 +97,19 @@ const customValidatorCalls = (depth: number) => {
     },
   });
   expect(validator.validate(nest(depth, validTerm), filterSchema('anyOf')).valid).toBe(true);
+  return calls;
+};
+
+const draft07CustomValidatorCalls = (data: unknown, schema: object) => {
+  let calls = 0;
+  const validator = ZSchema.create({
+    version: 'draft-07',
+    safe: true,
+    customValidator: () => {
+      calls++;
+    },
+  });
+  expect(validator.validate(data, schema as never).valid).toBe(true);
   return calls;
 };
 
@@ -136,6 +161,70 @@ const META_URI = 'http://localhost:1234/recursive-schemas-meta.json';
 const KEYWORDS = ['anyOf', 'oneOf'] as const;
 const CODES = { anyOf: 'ANY_OF_MISSING', oneOf: 'ONE_OF_MISSING' } as const;
 const SLOW = 60_000;
+const CALLS = { empty: 9, recursive: 270 };
+
+// A small maxErrors keeps the invalid runs short: the tests measure growth per level, not the default budget.
+const describeChildWorkDone = (extra: ZSchemaOptions = {}) => {
+  // Schema objects parsed from JSON are all distinct, where the literal shares `filters` and `kind` between members.
+  const build =
+    extra.version === undefined
+      ? <T>(schema: T) => schema
+      : <T>(schema: T) => JSON.parse(JSON.stringify(schema).replaceAll('$defs', 'definitions')) as T;
+
+  describe('members that fail only through their children, work done per validation', () => {
+    for (const keyword of ['allOf', 'anyOf'] as const) {
+      const setup = () => {
+        const counter = { calls: 0 };
+        const validator = ZSchema.create({
+          ...extra,
+          safe: true,
+          maxErrors: 20,
+          customFormats: {
+            count: () => {
+              counter.calls++;
+              return true;
+            },
+          },
+        });
+        return { counter, validator, schema: build(childOnlySchema(keyword, { type: 'string', format: 'count' })) };
+      };
+      const depth = extra.version === undefined ? 20 : 8;
+      const limit = 10 * depth;
+
+      it(
+        `evaluates each level a bounded number of times for valid data (${keyword})`,
+        () => {
+          const { counter, validator, schema } = setup();
+
+          expect(validator.validate(nestKinds(depth, 'x'), schema).valid).toBe(true);
+          expect(counter.calls).toBeGreaterThan(0);
+          expect(counter.calls).toBeLessThanOrEqual(limit);
+
+          counter.calls = 0;
+          expect(validator.validate(nestKinds(depth, 'x'), schema).valid).toBe(true);
+          expect(counter.calls).toBeLessThanOrEqual(limit);
+        },
+        SLOW
+      );
+
+      it(
+        `evaluates each level a bounded number of times for invalid data (${keyword})`,
+        () => {
+          const { counter, validator, schema } = setup();
+
+          expect(validator.validate(nestKinds(depth, 5), schema).valid).toBe(false);
+          const shallow = counter.calls;
+          expect(shallow).toBeGreaterThan(0);
+
+          counter.calls = 0;
+          expect(validator.validate(nestKinds(depth * 2, 5), schema).valid).toBe(false);
+          expect(counter.calls - shallow).toBeLessThanOrEqual(limit);
+        },
+        SLOW
+      );
+    }
+  });
+};
 
 describe('recursive schemas with repeated subschemas', () => {
   for (const keyword of KEYWORDS) {
@@ -372,59 +461,7 @@ describe('recursive schemas with repeated subschemas', () => {
     expect(readsOfShared(2)).toBeLessThan(2 * readsOfShared(1));
   });
 
-  // A small maxErrors keeps the invalid runs short: the tests measure growth per level, not the default budget.
-  describe('members that fail only through their children, work done per validation', () => {
-    for (const keyword of ['allOf', 'anyOf'] as const) {
-      const setup = () => {
-        const counter = { calls: 0 };
-        const validator = ZSchema.create({
-          safe: true,
-          maxErrors: 20,
-          customFormats: {
-            count: () => {
-              counter.calls++;
-              return true;
-            },
-          },
-        });
-        return { counter, validator, schema: childOnlySchema(keyword, { type: 'string', format: 'count' }) };
-      };
-      const depth = 20;
-      const limit = 10 * depth;
-
-      it(
-        `evaluates each level a bounded number of times for valid data (${keyword})`,
-        () => {
-          const { counter, validator, schema } = setup();
-
-          expect(validator.validate(nestKinds(depth, 'x'), schema).valid).toBe(true);
-          expect(counter.calls).toBeGreaterThan(0);
-          expect(counter.calls).toBeLessThanOrEqual(limit);
-
-          counter.calls = 0;
-          expect(validator.validate(nestKinds(depth, 'x'), schema).valid).toBe(true);
-          expect(counter.calls).toBeLessThanOrEqual(limit);
-        },
-        SLOW
-      );
-
-      it(
-        `evaluates each level a bounded number of times for invalid data (${keyword})`,
-        () => {
-          const { counter, validator, schema } = setup();
-
-          expect(validator.validate(nestKinds(depth, 5), schema).valid).toBe(false);
-          const shallow = counter.calls;
-          expect(shallow).toBeGreaterThan(0);
-
-          counter.calls = 0;
-          expect(validator.validate(nestKinds(depth * 2, 5), schema).valid).toBe(false);
-          expect(counter.calls - shallow).toBeLessThanOrEqual(limit);
-        },
-        SLOW
-      );
-    }
-  });
+  describeChildWorkDone();
 
   it('finds a failing async format below a reused subschema', async () => {
     const validator = ZSchema.create({
@@ -559,5 +596,69 @@ describe('recursive schemas with repeated subschemas', () => {
 
       expect(validator.validate({}, schema as never).valid).toBe(false);
     });
+  });
+
+  describe.each(['draft-04', 'draft-06', 'draft-07'] as const)('references in %s', (version) => {
+    const schemaPaths = (details: DetailLike[] | undefined): string[] =>
+      (details ?? []).flatMap(({ schemaPath, inner }) => [String(schemaPath), ...schemaPaths(inner)]);
+    const withoutSchemaPaths = (details: DetailLike[] | undefined): unknown[] =>
+      (details ?? []).map(({ code, path, params, keyword, inner }) => ({
+        code,
+        path,
+        params,
+        keyword,
+        inner: withoutSchemaPaths(inner),
+      }));
+
+    describeChildWorkDone({ version });
+
+    for (const keyword of KEYWORDS) {
+      describe(keyword, () => {
+        // draft-04 has no boolean schemas; the data never reaches the bottom level
+        const inlined = inlinedFilterSchema(keyword, 6, { not: {} });
+
+        it.each([false, true])('matches the inlined schema for nested data, breakOnFirstError %s', (first) => {
+          const options = { version, safe: true, breakOnFirstError: first } as const;
+          const schema = legacyFilterSchema(keyword);
+          for (const depth of [1, 2, 3]) {
+            const viaRef = ZSchema.create(options).validate(nest(depth, invalidTerm), schema);
+            const expected = ZSchema.create(options).validate(nest(depth, invalidTerm), inlined);
+
+            expect(viaRef.valid).toBe(false);
+            expect(withoutSchemaPaths(viaRef.err?.details)).toEqual(withoutSchemaPaths(expected.err?.details));
+          }
+          expect(ZSchema.create(options).validate(nest(3, validTerm), schema).valid).toBe(true);
+        });
+
+        // schema paths restart at each referenced schema
+        it('reports schema paths relative to the referenced schema', () => {
+          const schema = legacyFilterSchema(keyword);
+          const result = ZSchema.create({ version, safe: true }).validate(nest(1, invalidTerm), schema);
+
+          expect(new Set(schemaPaths(result.err?.details))).toEqual(new Set(['', 'properties,value,type']));
+        });
+
+        it(
+          'validates nested data asynchronously',
+          async () => {
+            const validator = ZSchema.create({ version, async: true, safe: true });
+            const schema = legacyFilterSchema(keyword);
+
+            const invalid = await validator.validate(nest(8, invalidTerm), schema);
+            expect(invalid.valid).toBe(false);
+            const valid = await validator.validate(nest(8, validTerm), schema);
+            expect(valid.valid).toBe(true);
+          },
+          SLOW
+        );
+      });
+    }
+  });
+
+  it('calls a custom validator the same number of times behind draft-07 references', () => {
+    const emptyTarget = { definitions: { Any: {} }, properties: { a: { $ref: '#/definitions/Any' } } };
+
+    expect(draft07CustomValidatorCalls({ a: { b: 1 } }, emptyTarget)).toBe(CALLS.empty);
+    expect(draft07CustomValidatorCalls(nest(4, validTerm), legacyFilterSchema('anyOf'))).toBe(CALLS.recursive);
   });
 });

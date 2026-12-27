@@ -47,7 +47,7 @@ import {
   propertyNamesValidator,
   requiredValidator,
 } from './validation/object.js';
-import { resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
+import { isResolvedLegacyTarget, resolveDynamicRef, resolveRecursiveRef, walkLegacyRef } from './validation/ref.js';
 import { canReuse, captureStart, findReusable, storeResult } from './validation/result-reuse.js';
 import {
   deferUntilAsyncTasksComplete,
@@ -636,6 +636,31 @@ function validateRepeated(ctx: ZSchemaBase, report: Report, schema: JsonSchemaIn
   return result;
 }
 
+/**
+ * Validates `json` against the repeated target of a legacy-draft `$ref`. `holder`, the node with the `$ref`, stays
+ * the root schema when nothing is above it, and schema paths are relative to the target.
+ */
+function validateRepeatedTarget(
+  ctx: ZSchemaBase,
+  report: Report,
+  holder: JsonSchemaInternal,
+  target: JsonSchemaInternal,
+  json: object
+): boolean {
+  const isRoot = !report.rootSchema;
+  if (isRoot) {
+    report.rootSchema = holder;
+  }
+  const savedSchemaPath = report.schemaPath;
+  report.schemaPath = [];
+  validateRepeated(ctx, report, target, json);
+  report.schemaPath = savedSchemaPath;
+  if (isRoot) {
+    report.rootSchema = undefined;
+  }
+  return report.errors.length === 0;
+}
+
 // ---------------------------------------------------------------------------
 // validate — main entry point
 // ---------------------------------------------------------------------------
@@ -684,6 +709,21 @@ export function validate(
   if (plan.empty) {
     return true;
   }
+
+  // Legacy drafts move to the `$ref` target below without calling `validate` for it, so its mark is read here.
+  const legacyRef = schema.$ref !== undefined && !isModernDraft(ctx.options.version);
+  const legacyTarget = legacyRef ? walkLegacyRef(schema) : undefined;
+  if (
+    legacyTarget !== schema &&
+    isResolvedLegacyTarget(legacyTarget) &&
+    legacyTarget.__$repeated === true &&
+    typeof json === 'object' &&
+    json !== null &&
+    canReuse(ctx, report)
+  ) {
+    return validateRepeatedTarget(ctx, report, schema, legacyTarget, json);
+  }
+
   const asyncTasksBefore = report.asyncTasks.length;
   // While this node is traversed, a lone `if` at this same instance must record its annotation.
   // Child instances get their own value, so the scope is keyed by instance identity.
@@ -730,12 +770,11 @@ export function validate(
         report.addError('REF_UNRESOLVED', [schema.$ref], undefined, schema);
       }
     } else {
-      const target = walkLegacyRef(schema);
-      if (target === undefined) {
+      if (legacyTarget === undefined) {
         throw new Error('Circular dependency by $ref references!');
       }
-      if (target !== schema) {
-        schema = target as JsonSchemaInternal;
+      if (legacyTarget !== schema) {
+        schema = legacyTarget as JsonSchemaInternal;
         plan = planFor(ctx, schema);
       }
       if (schema.$ref && !schema.__$refResolved) {
