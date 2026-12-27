@@ -4,6 +4,7 @@ import type { Report } from '../../src/report.ts';
 import type { ZSchemaOptions } from '../../src/z-schema-options.ts';
 
 import { ZSchema } from '../../src/z-schema.ts';
+import { manyPaths } from '../lib/shared-schema-shapes.ts';
 
 const CODE = 'MAX_REPEATED_CHECKS_EXCEEDED';
 
@@ -219,11 +220,8 @@ describe('maxRepeatedChecks', () => {
 
   it('does not count failed repeats that report their errors, which maxErrors limits', () => {
     const levels = 14;
-    const defs: Record<string, object> = { a0: { type: 'string' } };
-    for (let i = 1; i <= levels; i++) {
-      defs[`a${i}`] = { allOf: [{ $ref: `#/$defs/a${i - 1}` }, { $ref: `#/$defs/a${i - 1}` }] };
-    }
-    const schema = { $defs: defs, $ref: `#/$defs/a${levels}` };
+    const { $defs, top } = manyPaths({ type: 'string' }, levels);
+    const schema = { $defs, ...top };
     // more failures than the report holds, so some leave no detail
     const options = { safe: true, maxErrors: 100, maxRepeatedChecks: levels } as const;
     expect(new Set(codes(ZSchema.create(options).validate(1, schema).err))).toEqual(new Set(['INVALID_TYPE']));
@@ -275,6 +273,41 @@ describe('maxRepeatedChecks', () => {
     expect(codes(validator.validate({ foo: 1 }, { ...schema, unevaluatedProperties: false }).err)).toEqual([CODE]);
   });
 
+  it('leaves room for large data whose evaluated properties are collected a few times each', () => {
+    const names = Array.from({ length: 16 }, (_, i) => `r${i}`);
+    const resources = names.map((name) => [
+      name,
+      {
+        $id: `http://e/${name}`,
+        $defs: { own: { $dynamicAnchor: 'x', properties: { foo: true } } },
+        $ref: 'http://e/leaf',
+      },
+    ]);
+    const { $defs: shared, top } = manyPaths({}, 8);
+    const schema = {
+      $id: 'http://e/root',
+      $defs: {
+        ...shared,
+        ...Object.fromEntries(resources),
+        leaf: { $id: 'http://e/leaf', $defs: { base: { $dynamicAnchor: 'x' } }, $dynamicRef: '#x' },
+      },
+      items: { allOf: [top, ...names.map((name) => ({ $ref: `http://e/${name}` }))], unevaluatedProperties: false },
+    };
+    const validator = ZSchema.create({ safe: true, maxRepeatedChecks: 0 });
+
+    const { err } = validator.validate([{ foo: 1 }, { foo: 1 }], schema);
+    expect(err).toBeUndefined();
+  });
+
+  it('counts the failed repeats of a dropped branch only when maxErrors is Infinity', () => {
+    const { $defs, top } = manyPaths({ type: 'string' }, 8);
+    const schema = { $defs, anyOf: [top, { type: 'number' }] };
+    const options = { safe: true, maxRepeatedChecks: 0 } as const;
+
+    expect(ZSchema.create(options).validate(1, schema).valid).toBe(true);
+    expect(codes(ZSchema.create({ ...options, maxErrors: Infinity }).validate(1, schema).err)).toEqual([CODE]);
+  });
+
   it('does not count reused results', () => {
     const validator = ZSchema.create({ safe: true, maxRepeatedChecks: 0 });
     expect(validator.validate(DATA, manyWays({}, 40)).valid).toBe(true);
@@ -309,13 +342,10 @@ describe('maxRepeatedChecks', () => {
   });
 
   it('gives the path of the item of contains in which the limit is passed', () => {
-    const $defs: Record<string, object> = { d0: { required: ['b'] } };
-    for (let i = 1; i <= 8; i++) {
-      $defs[`d${i}`] = { allOf: [{ $ref: `#/$defs/d${i - 1}` }, { $ref: `#/$defs/d${i - 1}` }] };
-    }
+    const { $defs, top } = manyPaths({ required: ['b'] }, 8);
     const validator = ZSchema.create({ ...COUNTED, safe: true, maxRepeatedChecks: 0 });
 
-    const { err } = validator.validate([{ b: 1 }, {}], { $defs, contains: { $ref: '#/$defs/d8' } });
+    const { err } = validator.validate([{ b: 1 }, {}], { $defs, contains: top });
     expect(err?.details?.[0]).toMatchObject({ code: CODE, path: '#/1' });
   });
 

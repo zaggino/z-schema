@@ -86,9 +86,9 @@ export interface ZSchemaOptions {
   /**
    * How often one `validate()` call may check a subschema again for a value it has already checked it against.
    * Default 100000. It counts the subschemas that many paths of a schema lead to, when an earlier result cannot be
-   * reused. The first 16 repeats of a subschema for one value are free, so the size of the data does not use up the
-   * limit. Nor do repeats that fail and report their errors: `maxErrors` limits those, unless it is `Infinity`. With a
-   * `customValidator`, a value means a value at its data location. Past the limit the call throws a
+   * reused. The first 16 repeats of a subschema for one value are free, and repeats that fail and
+   * report their errors do not count, because `maxErrors` limits those. With `maxErrors: Infinity` they do, also in a
+   * dropped `anyOf` or `oneOf` branch, so large valid data can reach the limit. With a `customValidator`, a value means a value at its data location. Past the limit the call throws a
    * `ValidateError` with exactly one detail, code `MAX_REPEATED_CHECKS_EXCEEDED` and `params: [limit]`. `Infinity`
    * turns the limit off. `0` allows only the free repeats; a negative number means 0, a fraction is rounded down,
    * and a value that is not a number (or is `NaN`) means the default. Applies to data validation only, not to schema

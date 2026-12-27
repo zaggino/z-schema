@@ -3,6 +3,7 @@ import type { ZSchemaBase } from '../z-schema-base.js';
 import type { BuildState, Check } from './fast-shared.js';
 
 import { Report } from '../report.js';
+import { resolvedAnchorsSince } from './anchored-outcomes.js';
 import { cacheValidationResult } from './branch-verdicts.js';
 import { ALWAYS_FALSE, ALWAYS_TRUE, expectArray } from './fast-shared.js';
 import { deferOrRunSync, isModernDraft, supportsIfThenElse } from './shared.js';
@@ -58,9 +59,10 @@ export function anyOfValidator(ctx: ZSchemaBase, report: Report, schema: JsonSch
   // Wait for each sub-report's async work, then decide.
   deferOrRunSync(ctx, report, subReports, () => {
     let passed = false;
+    const anchors = resolvedAnchorsSince(report, anchorReadCount);
     for (let i = 0; i < subReports.length; i++) {
       const subReport = subReports[i];
-      cacheValidationResult(report, schema.anyOf![i], json, subReport.errors.length === 0, anchorReadCount);
+      cacheValidationResult(report, schema.anyOf![i], json, subReport.errors.length === 0, anchors);
       if (subReport.errors.length === 0) {
         passed = true;
       }
@@ -116,9 +118,10 @@ export function oneOfValidator(ctx: ZSchemaBase, report: Report, schema: JsonSch
   // Wait for each sub-report's async work, then decide.
   deferOrRunSync(ctx, report, subReports, () => {
     let passes = 0;
+    const anchors = resolvedAnchorsSince(report, anchorReadCount);
     for (let i = 0; i < subReports.length; i++) {
       const subReport = subReports[i];
-      cacheValidationResult(report, schema.oneOf![i], json, subReport.errors.length === 0, anchorReadCount);
+      cacheValidationResult(report, schema.oneOf![i], json, subReport.errors.length === 0, anchors);
       if (subReport.errors.length === 0) {
         passes++;
       }
@@ -208,7 +211,8 @@ export function ifValidator(ctx: ZSchemaBase, report: Report, schema: JsonSchema
   ctx._jsonValidate(conditionReport, conditionSchema, json);
   if (conditionReport.asyncTasks.length > 0) {
     deferOrRunSync(ctx, report, [conditionReport], () => {
-      cacheValidationResult(report, conditionSchema, json, conditionReport.errors.length === 0, anchorReadCount);
+      const anchors = resolvedAnchorsSince(report, anchorReadCount);
+      cacheValidationResult(report, conditionSchema, json, conditionReport.errors.length === 0, anchors);
       const selected = conditionReport.errors.length === 0 ? thenSchema : elseSchema;
       if (selected !== undefined) {
         ctx._jsonValidate(report, selected, json);
@@ -216,7 +220,8 @@ export function ifValidator(ctx: ZSchemaBase, report: Report, schema: JsonSchema
     });
     return;
   }
-  cacheValidationResult(report, conditionSchema, json, conditionReport.errors.length === 0, anchorReadCount);
+  const anchors = resolvedAnchorsSince(report, anchorReadCount);
+  cacheValidationResult(report, conditionSchema, json, conditionReport.errors.length === 0, anchors);
 
   const branchSchema = conditionReport.errors.length === 0 ? thenSchema : elseSchema;
   if (branchSchema === undefined) {

@@ -6,7 +6,7 @@ import { Report } from '../report.js';
 import { DEFAULT_MAX_RECURSION_DEPTH } from '../utils/constants.js';
 import { compileSchemaRegex } from '../utils/schema-regex.js';
 import { isObject } from '../utils/what-is.js';
-import { findHolding, keepNewest, MAX_KEPT, resolvedAnchorsSince, sameAnchors } from './anchored-outcomes.js';
+import { dependOnSameAnchors, findHolding, keepNewest, resolvedAnchorsSince } from './anchored-outcomes.js';
 import { getCachedValidationResult } from './branch-verdicts.js';
 import { enteredScope, reportScope, resolveDynamicRef, resolveRecursiveRef } from './ref.js';
 
@@ -22,10 +22,15 @@ interface AnchoredVisit {
   readonly depthErrors: number;
 }
 
-const sameVisitAnchors = (a: AnchoredVisit, b: AnchoredVisit): boolean => sameAnchors(a.anchors, b.anchors);
+interface AnchoredVisits {
+  /** One entry for each set of anchors, oldest first, up to `MAX_KEPT`. */
+  readonly kept: AnchoredVisit[];
+  /** The number of visits made, those no longer kept included. */
+  made: number;
+}
 
-/** The number of depth errors a visit led to, or one entry for each set of anchors it was made under, oldest first. */
-type Visit = number | AnchoredVisit[];
+/** The number of depth errors a visit led to, or the visits made under different anchors. */
+type Visit = number | AnchoredVisits;
 
 /** The state of one collection. A `contains` or branch check run during it starts its own. */
 export interface Evaluation {
@@ -193,7 +198,7 @@ export function collectEvaluated(
   const visits = visitsOf(evaluation, currentSchema);
   const earlier = visits[depth];
   if (earlier !== undefined) {
-    const count = typeof earlier === 'number' ? earlier : replayVisit(report, earlier, rootScope);
+    const count = typeof earlier === 'number' ? earlier : findHolding(report, earlier.kept, rootScope)?.depthErrors;
     if (count !== undefined) {
       // the depth grows by one per step, so every depth error names the first depth past the limit
       repeatDepthErrors(report, evaluation, Math.floor(maxDepth) + 1, count);
@@ -207,24 +212,14 @@ export function collectEvaluated(
   const anchors = resolvedAnchorsSince(report, anchorReadCount, rootScope);
   if (anchors === undefined) {
     visits[depth] = depthErrors;
-  } else if (Array.isArray(earlier)) {
-    if (earlier.length === MAX_KEPT) {
-      report.countRepeatedCheck();
-    }
-    keepNewest(earlier, { anchors, depthErrors }, sameVisitAnchors);
+  } else if (typeof earlier === 'object') {
+    report.countRepeatedCheck(earlier.made);
+    earlier.made++;
+    keepNewest(earlier.kept, { anchors, depthErrors }, dependOnSameAnchors);
   } else {
-    visits[depth] = [{ anchors, depthErrors }];
+    visits[depth] = { kept: [{ anchors, depthErrors }], made: 1 };
   }
   return all;
-}
-
-/** The depth errors of the visit made under the current anchors; `undefined` when there was none. */
-function replayVisit(
-  report: Report,
-  visits: AnchoredVisit[],
-  rootScope: JsonSchemaInternal | undefined
-): number | undefined {
-  return findHolding(report, visits, rootScope)?.depthErrors;
 }
 
 /**

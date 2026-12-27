@@ -557,8 +557,8 @@ How often one `validate()` call may check a subschema again for a value it has a
 These do not count:
 
 - a reused result
-- the first 16 repeats of a subschema for one value, so the size of the data does not use up the limit
-- a repeat that fails and reports its errors, because [`maxErrors`](#maxerrors) limits those. With `maxErrors: Infinity` it counts.
+- the first 16 repeats of a subschema for one value, so that values that repeat a few times each do not add up over large data
+- a repeat that fails and reports its errors, because [`maxErrors`](#maxerrors) limits those. With `maxErrors: Infinity` it counts, also in an `anyOf` or `oneOf` branch whose errors are dropped because another branch passes. Large valid data can then reach the limit, so raise `maxRepeatedChecks` together with `maxErrors`.
 
 With a [`customValidator`](#customvalidator), a value means a value at its data location.
 

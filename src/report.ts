@@ -25,6 +25,9 @@ import { resolveMaxDataDepth } from './z-schema-options.js';
  */
 export type DetailMode = 'eager' | 'deferred' | 'validity';
 
+/** How often a subschema may be checked again for one value before the repeats count towards `maxRepeatedChecks`. */
+const FREE_REPEATS = 16;
+
 /** Stands in for every detail a validity-only report records. */
 const VALIDITY_FAILURE: SchemaErrorDetail = Object.freeze({
   message: 'JSON_OBJECT_VALIDATION_FAILED',
@@ -413,14 +416,15 @@ export class Report {
   }
 
   /**
-   * Counts one check that repeats earlier ones, and ends the validation past `maxRepeatedChecks`. The error has the shape
-   * of `exceedDataDepth`.
+   * Counts one check of a subschema for a value after `earlier` others, and ends the validation past `maxRepeatedChecks`.
+   * The first repeats are free, because values that repeat a few times each would otherwise add up over large data. The
+   * error has the shape of `exceedDataDepth`.
    *
    * @internal
    */
-  countRepeatedCheck(): void {
+  countRepeatedCheck(earlier: number): void {
     const { run } = this;
-    if (++run.repeatedChecks > run.maxRepeatedChecks) {
+    if (earlier > FREE_REPEATS && ++run.repeatedChecks > run.maxRepeatedChecks) {
       this.throwLimitExceeded('MAX_REPEATED_CHECKS_EXCEEDED', run.maxRepeatedChecks, true);
     }
   }

@@ -1,15 +1,13 @@
 import type { Report } from '../report.js';
 import type { ResolvedAnchors } from './anchored-outcomes.js';
 
-import { findHolding, keepNewest, MAX_KEPT, resolvedAnchorsSince, sameAnchors } from './anchored-outcomes.js';
+import { dependOnSameAnchors, findHolding, keepNewest, MAX_KEPT } from './anchored-outcomes.js';
 
 /** Whether a branch passed, with the anchors that outcome depends on. */
 interface Verdict {
   readonly anchors: ResolvedAnchors | undefined;
   readonly passed: boolean;
 }
-
-const sameVerdictAnchors = (a: Verdict, b: Verdict): boolean => sameAnchors(a.anchors, b.anchors);
 
 /**
  * Whether each combinator branch or `contains` schema passed for a value, read when evaluated properties and items are
@@ -21,22 +19,21 @@ export type BranchVerdicts = Map<unknown, Map<unknown, boolean | Verdict[]>>;
 
 /**
  * Keeps the verdict of a branch.
- * @param anchorReadCount - `ValidationRun.anchorReadCount` from before the branch ran.
+ * @param anchors - What `resolvedAnchorsSince` returns for the start of the run of all branches; always `undefined`
+ * without `ValidationRun.tracksAnchors`.
  */
 export function cacheValidationResult(
   report: Report,
   schema: unknown,
   json: unknown,
   passed: boolean,
-  anchorReadCount: number
+  anchors: ResolvedAnchors | undefined
 ): void {
   let schemaMap = report.__validationResultCache.get(schema);
   if (!schemaMap) {
     schemaMap = new Map();
     report.__validationResultCache.set(schema, schemaMap);
   }
-  // without `ValidationRun.tracksAnchors` no reads are recorded, so this is always a boolean then
-  const anchors = resolvedAnchorsSince(report, anchorReadCount);
   if (anchors === undefined) {
     schemaMap.set(json, passed);
     return;
@@ -50,7 +47,7 @@ export function cacheValidationResult(
   } else {
     // A dropped verdict is worked out again by validating the branch, which gives no answer while an async format is
     // pending. Schemas with repeated subschemas know the answers by then; in others, the paths of the schema bound the list.
-    keepNewest(stored, verdict, sameVerdictAnchors, report.run.reuses ? MAX_KEPT : Infinity);
+    keepNewest(stored, verdict, dependOnSameAnchors, report.run.reuses ? MAX_KEPT : Infinity);
   }
 }
 

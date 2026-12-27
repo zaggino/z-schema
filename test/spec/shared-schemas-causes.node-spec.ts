@@ -2,7 +2,16 @@ import type { ZSchemaOptions } from '../../src/z-schema-options.ts';
 import type { Kind, Shape, Variant } from '../lib/shared-schema-shapes.ts';
 
 import { ZSchema } from '../../src/z-schema.ts';
-import { DATA, inAllOf, nestData, SHAPES, VERSIONS, viaReferences, writtenOut } from '../lib/shared-schema-shapes.ts';
+import {
+  DATA,
+  inAllOf,
+  manyPaths,
+  nestData,
+  SHAPES,
+  VERSIONS,
+  viaReferences,
+  writtenOut,
+} from '../lib/shared-schema-shapes.ts';
 
 const SLOW = 60_000;
 const MAX_ERRORS = 5;
@@ -264,10 +273,7 @@ describe('definitions shared by many paths that are harder to reuse', { timeout:
 
 describe('a customValidator on shared definitions', () => {
   it('validates below a property with a very long name', () => {
-    const $defs: Record<string, object> = { d0: { type: 'object' } };
-    for (let i = 1; i <= 8; i++) {
-      $defs[`d${i}`] = { allOf: [{ $ref: `#/$defs/d${i - 1}` }, { $ref: `#/$defs/d${i - 1}` }] };
-    }
+    const { $defs, top } = manyPaths({ type: 'object' }, 8);
     let calls = 0;
     const validator = ZSchema.create({
       safe: true,
@@ -277,7 +283,7 @@ describe('a customValidator on shared definitions', () => {
     });
     // escaped in JSON, the name is longer than a string can be
     const name = '\u0001'.repeat(90_000_000);
-    const schema = { $defs, additionalProperties: { additionalProperties: { $ref: '#/$defs/d8' } } };
+    const schema = { $defs, additionalProperties: { additionalProperties: top } };
 
     expect(validator.validate({ [name]: { p: {} } }, schema).valid).toBe(true);
     expect(calls).toBeGreaterThan(0);

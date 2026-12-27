@@ -108,6 +108,12 @@ export function sameAnchors(a: ResolvedAnchors | undefined, b: ResolvedAnchors |
   return true;
 }
 
+/** `sameAnchors` for two outcomes. */
+export const dependOnSameAnchors = (
+  a: { readonly anchors: ResolvedAnchors | undefined },
+  b: { readonly anchors: ResolvedAnchors | undefined }
+): boolean => sameAnchors(a.anchors, b.anchors);
+
 // ---------------------------------------------------------------------------
 // Bounded lists of outcomes for different anchors
 // ---------------------------------------------------------------------------

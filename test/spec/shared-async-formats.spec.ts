@@ -650,4 +650,39 @@ describe('async formats in shared definitions', () => {
       expect(reads).toBeLessThan(200);
     }
   );
+
+  it('asks a format again about an object that a customValidator made unreadable', async () => {
+    let unreadable = false;
+    const inner = {
+      get v() {
+        if (unreadable) {
+          throw new Error('unreadable');
+        }
+        return 'good';
+      },
+    };
+    const { calls, validator } = setup(
+      {
+        customValidator: (_report, schema) => {
+          unreadable ||= (schema as { title?: string }).title === 'change';
+        },
+      },
+      () => Promise.resolve(!unreadable)
+    );
+    const schema = { $defs, allOf: [{ title: 'change' }, { properties: { o: top } }] };
+
+    const { valid } = await validator.validate({ o: { inner } }, schema);
+    expect(valid).toBe(false);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('checks an object that contains itself', async () => {
+    const { validator } = setup({ customValidator: trimHook }, () => Promise.resolve(true));
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+
+    // the hook runs for the first schema, so the final pass compares the object before it uses the answer
+    const { valid } = await validator.validate(cyclic, { $defs, allOf: [{ title: 'read' }, top] });
+    expect(valid).toBe(true);
+  });
 });

@@ -22,9 +22,6 @@ interface ResultMemoEntry {
   readonly outcome: 'valid' | 'invalid' | 'unsettled';
 }
 
-/** How often a node may run again for one value before the repeats count towards `maxRepeatedChecks`. */
-const FREE_REPEATS = 16;
-
 /** Stored results by schema node and then by data value; an array, oldest first, once there is a second one. */
 type ResultMemo = Map<object, Map<unknown, ResultMemoEntry | ResultMemoEntry[]>>;
 
@@ -133,8 +130,7 @@ function useNewestUsable(
 
 /**
  * The rule of `maxRepeatedChecks`, applied when a run ends: a run of a node that repeats earlier ones for a value is
- * counted, except for the first `FREE_REPEATS`, because failed values repeat a few times each and large invalid data
- * would otherwise reach the limit through its size. Past the limit the validation ends.
+ * counted by `Report.countRepeatedCheck`.
  *
  * A repeat that failed and whose details were built or left out is not counted, because the detail budget limits those.
  * That takes both a report that records details, as an error pushed by a `customValidator` builds none, and a finite
@@ -155,16 +151,13 @@ function countRepeat(report: Report, schema: JsonSchemaInternal, json: unknown, 
   }
   const earlier = byJson.get(json) ?? 0;
   byJson.set(json, earlier + 1);
-  if (earlier <= FREE_REPEATS) {
-    return;
-  }
   // details of dropped branches alone do not make a run that passed one that failed
   const failed =
     report.truncations > start.truncations || (report.errors.length > start.errors && run.built > start.built);
   if (failed && report.detailMode !== 'validity' && run.limit !== Infinity) {
     return;
   }
-  report.countRepeatedCheck();
+  report.countRepeatedCheck(earlier);
 }
 
 /** The node of the data location of `report`, created when it is new. */
