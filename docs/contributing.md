@@ -113,7 +113,7 @@ Append `!` after the type/scope for breaking changes, or include a `BREAKING CHA
 | Tests (all)     | `npm test`              | Vitest — node + browser projects                                     |
 | Tests (node)    | `npm run test:node`     | Node-only tests with output                                          |
 | Tests (browser) | `npm run test:browser`  | Browser tests (Chromium, Firefox, WebKit)                            |
-| Coverage        | `npm run test:coverage` | Istanbul coverage for `src/`                                         |
+| Coverage        | `npm run test:coverage` | Istanbul coverage for `src/`, node project only                      |
 | Benchmark       | `npm run bench`         | tinybench harness over the built `dist/` (run `npm run build` first) |
 
 ## Pre-commit & Pre-push Hooks
@@ -148,6 +148,6 @@ For pull requests, CI may auto-commit coverage artifacts (`docs/test-coverage.md
 
 - The commit is `chore(ci): update coverage artifacts` and touches only those two files. Pull or rebase before pushing to the branch again.
 - It is made for **same-repository** pull requests only, not for fork pull requests or runs triggered by Dependabot.
-- It is made by a separate `coverage-commit` job, the only job in the workflow with write access. It runs after every leg of the `build` matrix has passed and takes the two files from the 22.x leg as a workflow artifact.
+- It is made by a separate `coverage-commit` job, the only job in the workflow with write access. It runs after every leg of the `build` and `browser` matrices has passed and takes the two files from the 22.x leg as a workflow artifact.
 - It is skipped when the branch has moved since the run started; the run for the newer commit handles it.
 - The exact conditions are on the `coverage-commit` job in `.github/workflows/build-and-test.yml`.

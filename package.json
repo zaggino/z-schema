@@ -72,7 +72,7 @@
     "coverage:update-badge": "node ./scripts/update-readme-coverage-badge.mts",
     "prepublishOnly": "npm run clean && npm run build && npm test",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage",
+    "test:coverage": "vitest run --project node --coverage",
     "test:node": "vitest run --project node --silent=false",
     "test:browser": "vitest run --project browser --silent=false",
     "test:sample": "npx vitest run --silent=false --hideSkippedTests --project node -t \"draft6/exclusiveMinimum.json\""

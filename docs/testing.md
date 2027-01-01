@@ -4,6 +4,7 @@
 
 - **Vitest** with `globals: true` (no need to import `describe`, `it`, `expect` in most files).
 - Two test projects: **node** and **browser** (Playwright with Chromium, Firefox, WebKit).
+- CI runs each browser in its own `browser` job. To run one browser: `npx vitest run --project "browser (webkit)"`.
 
 ## File Naming
 
@@ -33,7 +34,7 @@ npx vitest run --silent=false --project node -t "draft4/type.json"
 # Type-check test files (no execution)
 npm run build:tests
 
-# Coverage report
+# Coverage report (node project only)
 npm run test:coverage
 npm run coverage:artifacts
 ```
@@ -159,7 +160,7 @@ Cases are defined in `bench/cases.mts`. Pull requests run a non-blocking `benchm
 npm run test:coverage
 ```
 
-Coverage provider: Istanbul. Covers `src/` only, excluding `src/package.json` and `src/schemas/*.json`.
+Coverage provider: Istanbul. Collected from the node project only, because instrumented code makes the browser tests several times slower. Covers `src/` only, excluding `src/package.json` and `src/schemas/*.json`.
 
 Generated coverage artifacts:
 
