@@ -147,7 +147,7 @@ src/
 npm test                                                        # all
 npm run test:node                                               # node only
 npx vitest run --silent=false --project node -t "draft4/type"   # single test
-npm run test:coverage                                           # coverage
+npm run test:coverage                                           # coverage (node only)
 ```
 
 ### Test pattern

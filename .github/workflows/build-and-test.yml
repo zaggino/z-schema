@@ -51,8 +51,8 @@ jobs:
         run: npm run check
       - name: Build
         run: npm run build
-      # Browser projects run on the 22.x leg only (its coverage run covers node + browsers): they are independent
-      # of the Node version, so the other legs run the node project alone.
+      # Every leg runs the node project alone; the 22.x leg collects coverage from it. The browsers have their own
+      # job below.
       - if: matrix.node-version != '22.x'
         name: Tests (node project)
         run: npx vitest run --project node
@@ -77,13 +77,53 @@ jobs:
           retention-days: 1
           overwrite: true # a re-run of this job replaces the artifact of the earlier attempt
 
+  # Runs each browser on a runner of its own and without coverage: WebKit pages stalled for up to a minute when the
+  # browsers and the node project shared one runner with coverage on. The browsers are independent of the Node
+  # version, so one version is enough.
+  browser:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: browser-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}-${{ matrix.browser }}
+      cancel-in-progress: true
+    container:
+      image: mcr.microsoft.com/playwright:v1.60.0-noble
+      # --ipc=host: Docker gives a container 64 MB of shared memory by default, which a browser page can exhaust.
+      options: --user 1001 --ipc=host
+
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+
+    steps:
+      # persist-credentials: false — this job runs the repository's scripts and never pushes.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+      - name: Initialize submodules
+        run: git submodule update --init
+      - name: Install dependencies
+        run: npm ci
+      - name: Copy bundled schemas
+        run: npm run copy:schemas
+      - name: Tests (${{ matrix.browser }})
+        run: npx vitest run --project "browser (${{ matrix.browser }})"
+
   # Commits the coverage artifacts from the build job to the PR branch. It is the only job with write access:
   # it installs nothing and runs no script from the repository, and it must stay that way, because the checkout
   # keeps the write token. Skipped for fork PRs and runs triggered by Dependabot (their token cannot push), for
   # the bot's own commits, and for a branch name starting with "-", so that such a name never reaches checkout
   # or git.
   coverage-commit:
-    needs: build
+    needs: [build, browser]
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&

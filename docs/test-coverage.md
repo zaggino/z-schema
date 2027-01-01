@@ -41,7 +41,7 @@ Line coverage status: **high**
 | src/validation/anchored-outcomes.ts |     96% |         96% |       100% |      90% |
 | src/validation/array.ts             |     97% |         97% |        83% |      96% |
 | src/validation/branch-verdicts.ts   |     94% |         94% |       100% |      93% |
-| src/validation/collect-evaluated.ts |     92% |         93% |       100% |      92% |
+| src/validation/collect-evaluated.ts |     93% |         94% |       100% |      94% |
 | src/validation/combinators.ts       |     96% |         96% |        90% |      96% |
 | src/validation/fast-shared.ts       |     83% |         85% |       100% |      67% |
 | src/validation/numeric.ts           |     94% |         95% |       100% |      95% |
@@ -53,7 +53,7 @@ Line coverage status: **high**
 | src/validation/size-limits.ts       |    100% |        100% |       100% |     100% |
 | src/validation/string.ts            |     92% |         93% |       100% |      91% |
 | src/validation/type.ts              |     98% |         98% |       100% |      95% |
-| src/validation/unevaluated.ts       |     96% |         96% |        91% |      91% |
+| src/validation/unevaluated.ts       |     96% |         96% |        91% |      92% |
 | src/z-schema-base.ts                |     99% |         99% |       100% |      94% |
 | src/z-schema-options.ts             |    100% |        100% |       100% |      97% |
 | src/z-schema-reader.ts              |    100% |        100% |       100% |     100% |

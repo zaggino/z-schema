@@ -60,7 +60,7 @@ jobs:
     # version in package-lock.json.
     container:
       image: mcr.microsoft.com/playwright:v1.60.0-noble
-      options: --user 1001
+      options: --user 1001 --ipc=host
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
